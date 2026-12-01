@@ -167,3 +167,21 @@ curl -fsS -X POST http://127.0.0.1:30000/api/nodes/batch-import \
 | `GET /api/logs/settings` | 返回 `200` 脱敏配置（`enabled`、`min_level`、`store_mode`、`remote_driver`、`local_sqlite_path`、`remote_dsn_masked`、`remote_url_masked`、`has_remote_dsn`、`has_remote_token`、`retention_days`、`max_size_mb`）与 `status`（`active`、`driver`、`size_bytes`、`dropped_events`、`last_error`）。 |
 | `PUT /api/logs/settings` | 显式保存完整持久化配置（`min_level` 为 `INFO`/`WARN`/`ERROR`，`store_mode` 为 `primary`/`local_sqlite`/`independent`，`remote_driver` 为 `sqlite`/`turso`/`mysql`/`postgres`，`retention_days` 为 `0–36500`，`max_size_mb` 为 `0–1048576`；其中布尔与数值按输入提交，仅空枚举沿用旧值）。`dsn_action` 控制 `remote_dsn` 或 Turso `remote_url`，`token_action` 控制 `remote_token`，各自支持 `keep`、`replace`、`clear`（默认 `keep`）。原地址配置了令牌时，更换 Turso 地址须显式替换或清除令牌。启用前验证目标库的读、写和删除权限，失败返回 `400` 并继续沿用上次生效的设置。 |
 | `GET /api/logs/traffic` | 支持 `from`、`to`、`client_ip`、`inbound_port`、`outbound_node_id`、`q`（不分页）。成功返回 `200 { "persisted", "upload_bytes", "download_bytes", "total_bytes", "items", "buckets" }`（未启用持久化时 `persisted=false` 且数组为空）；查询会合并待写入的采样增量；参数非法返回 `400`，存储异常返回 `503`。 |
+
+### 单文件加密备份（导入 / 导出）
+
+以下接口均需管理员认证，仅用于手动导出与恢复 `.spm-backup` 单一加密文件（不包含 `log_events`、`traffic_buckets` 日志数据，也不导出或覆盖本机 `inbound_tls_cert_path`、`inbound_tls_key_path` 与 `log_settings_json`）。外层为 UTF-8 JSON 信封（自动兼容 UTF-8 BOM），固定 `format: "spm-backup"`、`version: 1`、`kdf: "pbkdf2-sha256"`、`iterations: 600000`（校验范围 `100000–10000000`）、16 字节随机 `salt`、12 字节随机 `nonce` 与 `AES-256-GCM` 密文（外层元数据作为 AAD 参与认证）。`/api/backup/inspect` 与 `/api/backup/import` 单独受 `BACKUP_MAX_UPLOAD_BYTES`（默认 `16 MiB`）约束。
+
+| 接口 | 请求与行为说明 |
+| --- | --- |
+| `POST /api/backup/export` | JSON 请求体：`{ "passphrase", "passphrase_confirm", "modules": ["groups","nodes","settings"], "include_keys"?: true, "acknowledge_risk"?: false }`。禁止空口令；导出前执行 Fail-Closed 源配置校验（发现损坏数据返回 `500` 及 `code: corrupted_source_data`）。关闭 `include_keys` 时自动剥离出/入站密码、UUID、私钥、敏感请求头、订阅地址及订阅指纹，且禁止勾选高风险 `auth` 模块；勾选 `auth` 时必须传 `acknowledge_risk: true`。默认返回 `200` JSON（含 `filename`、`created`、`app`、`keys`、`modules`、`size_bytes`、`counts`、`content`）；附加 `?download=1` 时以 `application/octet-stream` 与 `Content-Disposition: attachment` 直接下载。 |
+| `POST /api/backup/inspect` | 支持 `multipart/form-data`（`file`、`passphrase`）或 JSON（`content`、`passphrase`）。仅解密与校验，不修改数据库；成功返回 `200 { "version", "envelope_version", "created", "app", "keys", "modules", "counts" }`。 |
+| `POST /api/backup/import` | 支持 `multipart/form-data`（`file`、`passphrase`、`modules`、`acknowledge_risk`）或 JSON。按 `groups → 普通 nodes → 策略 nodes → settings → auth` 依赖顺序执行按 ID 增量合并，保留本机独有项与本机专属配置；无密钥备份导入时保留同 ID 原有凭据并对缺失必需凭据的新项自动禁用；本机环境不适用单条（如缺失 HTTPS 证书或本地文件）记入 `skipped` 不中断其余模块；运行配置有实际变化时先将原 `config.json` 以 `0600` 备份至 `<CONFIG_DIR>/backups/` 再执行 `sing-box check`、原子切换与数据库提交（失败自动回滚）。返回 `200` 结构化摘要（含 `summary`、`skipped`、`missing_credentials`、`warnings`、`backup_paths`）。 |
+
+- **四类错误码与状态码**（均不返回 `401`，避免触发管理面板会话注销）：
+  - `400` `not_backup_file`：非 `spm` 备份文件或 `format` 不匹配；
+  - `400` `corrupted_file`：含格式头但 JSON 截断/损坏、参数超界（如迭代次数不在 `100000–10000000`、盐/Nonce 长度异常）或内部结构损坏；
+  - `422` `unsupported_version`：外层/内层版本或 `kdf` 无法识别，提示升级 `spm`；
+  - `400` `invalid_passphrase_or_tampered`：口令错误或密文/信封 AAD 已被篡改；
+  - `413` `upload_too_large`：上传体积超过上限。
+- **CLI 子命令**：支持通过可执行文件离线执行 `backup export [-o|--output path] [--modules groups,nodes,settings] [--no-keys] [--passphrase-env ENV] [--yes-risk] [--json]`（默认命名 `spm-YYYY-MM-DD.spm-backup`，同名自动递增 `-2`、`-3` 绝不覆盖，采用临时文件原子落盘且权限 `0600`）与 `backup import [-f|--file path] [--modules ...] [--inspect] [--passphrase-env ENV] [--yes-risk] [--json] [file]`（未指定 `--modules` 时默认排除高风险 `auth` 模块）。

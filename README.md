@@ -5,7 +5,7 @@
   <p>集中管理各类代理节点，在浏览器里完成导入、测速、分组、策略调度，并转为本地 HTTP / SOCKS5 或 HTTPS 代理端口</p>
 
   <p>
-    <a href="https://github.com/cheluen/singbox-proxy-manager/releases"><img src="https://img.shields.io/badge/version-1.7.38-blue.svg" alt="Version" /></a>
+    <a href="https://github.com/cheluen/singbox-proxy-manager/releases"><img src="https://img.shields.io/badge/version-1.7.39-blue.svg" alt="Version" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/sing--box-1.12.12-orange.svg" alt="sing-box 1.12.12" />
     <img src="https://img.shields.io/badge/Go-1.26.11-00ADD8.svg" alt="Go 1.26.11" />
@@ -60,6 +60,7 @@
 | **策略调度出站** | 内置「故障转移」「负载均衡（轮询 / 目标粘性）」与「最低延迟（容差防抖）」三种策略节点，支持跨组选成员或整组关联自动同步与一键断链 | [策略与 API](docs/api.md) |
 | **前置代理与加密入站** | 支持单节点 / 分组 / 全局三级优先级前置代理、Mixed 与 HTTPS (TLS) 加密入站切换，以及单端口 TCP 复用路由 | [配置与运维](docs/configuration.md) |
 | **实时连接与日志流量** | 三栏实时链路流图展示客户端内网/离线地区标识、Mixed / HTTPS 双通道拆分并发及「客户端 → 入站 → 出站 / 策略 / 前置」路径高亮，支持内存日志及可选持久化统计 | [架构与观测](docs/architecture.md) |
+| **单文件加密备份** | 支持通过 Web 面板或 CLI 将分组、节点、策略、全局设置（可选管理员凭据与活跃会话，不含日志数据）导出为 PBKDF2-SHA256 + AES-256-GCM 加密的 `.spm-backup` 单文件，支持脱敏导出、选择性按 ID 增量恢复与本机配置保留 | [HTTP API](docs/api.md) |
 | **高效率暗色面板** | 列宽拖拽自动保存、毛玻璃密码点按显隐、行内三栏详情一键复制 `curl` / 代理地址、`Ctrl/⌘ + K` 跨组快搜、中英双语 | [HTTP API](docs/api.md) |
 
 ---
@@ -183,7 +184,7 @@ docker compose --profile ghcr ps
 ```bash
 mkdir -p singbox-proxy-manager && cd singbox-proxy-manager
 
-APP_VERSION=1.7.38
+APP_VERSION=1.7.39
 OS=linux      # 可选：linux / darwin / freebsd
 ARCH=amd64    # 可选：amd64 / arm64
 

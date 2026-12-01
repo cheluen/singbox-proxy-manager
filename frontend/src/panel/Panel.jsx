@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Dropdown } from 'antd'
 import {
-  Activity, ArrowLeft, ArrowRight, Command, Download, Link2Off, LogOut, Plus, RefreshCw,
-  RotateCcw, Route, Rss, ScrollText, Server, Settings, SlidersHorizontal, SquareTerminal, Trash2, Zap,
+  Activity, ArrowLeft, ArrowRight, Command, Download, FileKey2, Link2Off, LogOut, Plus, RefreshCw,
+  RotateCcw, Route, Rss, ScrollText, Server, Settings, SlidersHorizontal, SquareTerminal, Trash2, Upload, Zap,
 } from 'lucide-react'
 import { buildColumnWidthStyle, calculateTableMinWidth, clampColumnWidth, NODE_LIST_COLUMN_LIMITS } from '../core/columnWidths'
 import { EMPTY_CRITERIA } from '../core/nodeFilters'
@@ -455,8 +455,15 @@ export default function DuskPanel({ session }) {
     items: [
       { key: 'group', icon: <MenuIcon icon={Download} />, label: t('export_current_group') },
       { key: 'all', icon: <MenuIcon icon={Download} />, label: t('export_all_groups') },
+      { type: 'divider' },
+      { key: 'backup-export', icon: <MenuIcon icon={FileKey2} />, label: t('backup_menu_export') },
+      { key: 'backup-import', icon: <MenuIcon icon={Upload} />, label: t('backup_menu_import') },
     ],
-    onClick: ({ key }) => void ctl.exportScope(key),
+    onClick: ({ key }) => {
+      if (key === 'backup-export') ctl.open({ kind: 'backup', tab: 'export' })
+      else if (key === 'backup-import') ctl.open({ kind: 'backup', tab: 'import' })
+      else void ctl.exportScope(key)
+    },
   }
 
   return (

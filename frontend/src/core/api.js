@@ -9,14 +9,20 @@ const api = axios.create({
 export const EXTERNAL_CHANGE_EVENT = 'sbpm-dusk:external-change'
 
 let authToken = null
+let suppressUnauthorized = false
 
 api.setToken = (token) => {
   authToken = token
+  suppressUnauthorized = false
   if (token) {
     api.defaults.headers.common['Authorization'] = token
   } else {
     delete api.defaults.headers.common['Authorization']
   }
+}
+
+api.setSuppressUnauthorized = (suppress) => {
+  suppressUnauthorized = Boolean(suppress)
 }
 
 api.interceptors.response.use(
@@ -26,7 +32,7 @@ api.interceptors.response.use(
     const isPublicAuthRequest = requestPath === '/login'
 
     const requestToken = error.config?.headers?.Authorization
-    if (error.response?.status === 401 && authToken && requestToken === authToken && !isPublicAuthRequest) {
+    if (error.response?.status === 401 && authToken && requestToken === authToken && !isPublicAuthRequest && !suppressUnauthorized) {
       api.setToken(null)
       window.dispatchEvent(new CustomEvent('sbpm-dusk:unauthorized'))
     }

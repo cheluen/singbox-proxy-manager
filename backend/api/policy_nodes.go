@@ -107,7 +107,7 @@ func expandPolicyMembers(sources []models.PolicyMemberSource, groups map[int][]i
 }
 
 func reconcilePolicyReferences(ctx context.Context, tx *sql.Tx, nodes []models.ProxyNode) error {
-	return reconcilePolicyMembers(ctx, tx, nodes, false)
+	return reconcilePolicyMembers(ctx, tx, nodes, false, false)
 }
 
 func ReconcileLinkedPolicyMembers(ctx context.Context, db *sql.DB) ([]models.ProxyNode, error) {
@@ -120,7 +120,7 @@ func ReconcileLinkedPolicyMembers(ctx context.Context, db *sql.DB) ([]models.Pro
 	if err != nil {
 		return nil, err
 	}
-	if err := reconcilePolicyMembers(ctx, tx, nodes, true); err != nil {
+	if err := reconcilePolicyMembers(ctx, tx, nodes, true, false); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -129,7 +129,7 @@ func ReconcileLinkedPolicyMembers(ctx context.Context, db *sql.DB) ([]models.Pro
 	return nodes, nil
 }
 
-func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.ProxyNode, onlyLinked bool) error {
+func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.ProxyNode, onlyLinked, pruneNested bool) error {
 	groupIDs, err := readIDs(ctx, tx, "SELECT id FROM node_groups")
 	if err != nil {
 		return err
@@ -138,6 +138,13 @@ func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.Prox
 	for _, id := range groupIDs {
 		existingGroups[id] = true
 	}
+	return reconcilePolicyList(nodes, existingGroups, onlyLinked, pruneNested, func(id int, config string) error {
+		_, err := tx.ExecContext(ctx, "UPDATE proxy_nodes SET config=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", config, id)
+		return err
+	})
+}
+
+func reconcilePolicyList(nodes []models.ProxyNode, existingGroups map[int]bool, onlyLinked, pruneNested bool, save func(int, string) error) error {
 	types := make(map[int]string, len(nodes))
 	sortOrders := make(map[int]int, len(nodes))
 	groups := make(map[int][]int)
@@ -184,7 +191,7 @@ func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.Prox
 					hasGroup = true
 				} else {
 					protocol, exists := types[source.ID]
-					if !exists || source.ID == node.ID {
+					if !exists || source.ID == node.ID || pruneNested && models.IsPolicy(protocol) {
 						continue
 					}
 					if models.IsPolicy(protocol) {
@@ -204,7 +211,7 @@ func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.Prox
 			kept := make([]int, 0, len(policy.MemberIDs))
 			for _, id := range policy.MemberIDs {
 				protocol, exists := types[id]
-				if !exists {
+				if !exists || pruneNested && models.IsPolicy(protocol) {
 					continue
 				}
 				if models.IsPolicy(protocol) {
@@ -228,8 +235,10 @@ func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.Prox
 		if config == node.Config {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE proxy_nodes SET config=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", config, node.ID); err != nil {
-			return err
+		if save != nil {
+			if err := save(node.ID, config); err != nil {
+				return err
+			}
 		}
 		node.Config = config
 	}

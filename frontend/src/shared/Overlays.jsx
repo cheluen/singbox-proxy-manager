@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Modal } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { BackupDialogBody } from './BackupDialog'
 import { BatchAuthDialogBody, ImportDialogBody } from './BatchDialogs'
 import { DeleteGroupDialogBody, GroupFormDialogBody, MoveGroupDialogBody } from './GroupDialogs'
 import { ExportDialogBody, NodeDialogBody, ReplaceDialogBody, UpstreamDialogBody } from './NodeDialogs'
 import { SettingsDialogBody } from './SettingsDialog'
 
-const WIDTH = { node: 720, upstream: 620, replace: 560, export: 640, import: 680, auth: 520, settings: 640, 'group-form': 620, 'group-delete': 520, 'move-group': 460 }
+const WIDTH = { node: 720, upstream: 620, replace: 560, export: 640, import: 680, auth: 520, settings: 640, backup: 680, 'group-form': 620, 'group-delete': 520, 'move-group': 460 }
 
 export function Overlays({ ctl }) {
   const { t } = useTranslation()
@@ -37,6 +38,7 @@ export function Overlays({ ctl }) {
     import: t('batch_import_title'),
     auth: t('batch_auth_title'),
     settings: t('settings'),
+    backup: t('backup_title'),
     'group-form': overlay?.group?.id ? t('group_edit') : t('group_create'),
     'group-delete': t('group_delete'),
     'move-group': t('move_to_group'),
@@ -51,6 +53,7 @@ export function Overlays({ ctl }) {
   else if (kind === 'import') body = <ImportDialogBody ctl={ctl} onDone={onDone} onBusyChange={onBusyChange} />
   else if (kind === 'auth') body = <BatchAuthDialogBody ctl={ctl} count={ctl.selectedIds.size} onDone={onDone} />
   else if (kind === 'settings') body = <SettingsDialogBody ctl={ctl} onDone={onDone} />
+  else if (kind === 'backup') body = <BackupDialogBody initialTab={overlay.tab} ctl={ctl} onDone={onDone} onBusyChange={onBusyChange} />
   else if (kind === 'group-form') body = <GroupFormDialogBody key={group?.id || 'new'} group={group || null} ctl={ctl} onDone={onDone} />
   else if (kind === 'group-delete' && group) body = <DeleteGroupDialogBody key={group.id} group={group} ctl={ctl} onDone={onDone} />
   else if (kind === 'move-group') body = <MoveGroupDialogBody nodeIds={overlay.nodeIds} ctl={ctl} onDone={onDone} />

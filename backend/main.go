@@ -134,6 +134,14 @@ func resolveTimezone(raw string) (*time.Location, string, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		loadDotEnv()
+		if err := runBackupCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+			log.Printf("备份操作失败：%v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if isHealthcheck(os.Args[1:]) {
 		loadDotEnv()
 		if err := probeHealth(configuredBindAddress(), configuredPort()); err != nil {
@@ -218,6 +226,7 @@ func main() {
 	// Protected routes
 	authorized := apiGroup.Group("")
 	authorized.Use(handler.AuthMiddleware())
+	handler.RegisterBackupRoutes(authorized)
 	handler.RegisterObservabilityRoutes(authorized, observability)
 	{
 		// Node management
@@ -663,17 +672,26 @@ func apiSecurityHeadersMiddleware() gin.HandlerFunc {
 }
 
 func apiRequestBodyLimitMiddleware(maxBytes int64) gin.HandlerFunc {
-	if maxBytes <= 0 {
-		return func(c *gin.Context) { c.Next() }
+	backupLimit := int64(readIntEnv("BACKUP_MAX_UPLOAD_BYTES", 16<<20))
+	if backupLimit <= 0 {
+		backupLimit = 16 << 20
 	}
-
 	return func(c *gin.Context) {
-		if isAPIRequest(c.Request.URL.Path) {
-			if c.Request.ContentLength > maxBytes {
-				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+		path := c.Request.URL.Path
+		limit := maxBytes
+		if path == "/api/backup/inspect" || path == "/api/backup/import" {
+			limit = max(maxBytes, backupLimit)
+		}
+		if limit > 0 && isAPIRequest(path) {
+			if c.Request.ContentLength > limit {
+				body := gin.H{"error": "request body too large"}
+				if strings.HasPrefix(path, "/api/backup/") {
+					body = gin.H{"error": "上传内容超过大小限制", "code": "upload_too_large"}
+				}
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, body)
 				return
 			}
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
 		c.Next()
 	}

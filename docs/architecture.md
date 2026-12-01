@@ -1,6 +1,6 @@
 # 系统架构与核心机制
 
-本文档基于 `1.7.38` 源码梳理 SingBox Proxy Manager 的核心架构、运行时生命周期与安全边界。
+本文档基于 `1.7.39` 源码梳理 SingBox Proxy Manager 的核心架构、运行时生命周期与安全边界。
 
 ## 1. 总体定位与架构
 
@@ -40,7 +40,7 @@ flowchart LR
 
 | 组件 | 固定基线 | 源码依据 |
 | --- | --- | --- |
-| 应用版本 | `1.7.38`（后端嵌入 `version.txt`） | `internal/version/version.txt` |
+| 应用版本 | `1.7.39`（后端嵌入 `version.txt`） | `internal/version/version.txt` |
 | 容器基础镜像 | `alpine:3.24`（多架构静态二进制运行环境） | `Dockerfile`、`Dockerfile.release` |
 | Go 工具链 | **精确 `1.26.11`**（发行与内核构建强校验） | `go.mod`、`scripts/verify-go-build.sh` |
 | sing-box 内核 | **固定 `1.12.12`**（Go 1.26.11 重编译） | `scripts/build-sing-box.sh` |
@@ -51,8 +51,9 @@ flowchart LR
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `backend/` | HTTP 服务入口（`main.go`）、自探针健康检查（`healthcheck.go`）、静态预压缩分发（`static_assets.go`）及各业务子包 |
-| `backend/api/` | 路由处理器、会话认证、登录防爆破限流、节点/分组/订阅/策略/观测接口与变更协调（`node_mutation*.go`、`groups.go`、`subscriptions.go`、`policy_nodes.go`、`observability.go`） |
+| `backend/` | HTTP 服务入口（`main.go`）、自探针健康检查（`healthcheck.go`）、单文件加密备份 CLI（`backup_cli.go`）、静态预压缩分发（`static_assets.go`）及各业务子包 |
+| `backend/api/` | 路由处理器、会话认证、登录防爆破限流、节点/分组/订阅/策略/观测/单文件加密备份接口与变更协调（`node_mutation*.go`、`groups.go`、`subscriptions.go`、`policy_nodes.go`、`observability.go`、`backup.go`） |
+| `backend/backup/` | 单文件加密备份核心引擎：`.spm-backup` 双层信封与 PBKDF2-SHA256 + AES-256-GCM 加解密/AAD 认证、四类错误分类、敏感凭据脱敏与回填、Fail-Closed 导出、原子落盘（`0600` + 自动递增编号）、依赖顺序增量合并与四库兼容恢复 |
 | `backend/models/` | 节点、分组、策略与协议结构体、严格 JSON 校验、DDL 建表、分组迁移（`group_migration.go`）、查询与环境密码指纹同步 |
 | `backend/database/` | 多数据库驱动选择、连接池、MySQL DSN 规范化、独立日志库连接器（`log_target.go`）、PostgreSQL 占位符转换（`rebind.go`） |
 | `backend/services/` | `sing-box` 配置生成与进程生命周期、原子应用（`runtime_applier.go`）、脱敏与日志轮转（`singbox_log.go`）、策略 SOCKS5 调度器（`policy_dispatch.go`）、按需连接监控/轻量离线客户端 IP 地区查询与日志/流量持久化（`connections.go`、`ipgeo.go`、`observability.go`、`log_store.go`、`log_query.go`）、资源/环境隔离、16 种协议链接编解码、批量导入与订阅 SSRF 防护、出口与前置 IP 检测、前置防环路 |

@@ -117,6 +117,7 @@ func runDatabaseIntegrationSuite(t *testing.T, allowed ...appdb.Dialect) {
 	})
 	t.Run("GroupUpstreamUpgradeFromV1_7_30", func(t *testing.T) { withDatabase(t, func(db *sql.DB) { verifyGroupUpstreamUpgrade(t, db) }) })
 	t.Run("GroupPreservePortsUpgrade", func(t *testing.T) { withDatabase(t, func(db *sql.DB) { verifyGroupedPreserveUpgrade(t, db) }) })
+	t.Run("EncryptedBackup", func(t *testing.T) { withDatabase(t, func(db *sql.DB) { verifyEncryptedBackup(t, db) }) })
 }
 
 func runDatabaseIntegrationContract(t *testing.T, db *sql.DB) {

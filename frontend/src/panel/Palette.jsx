@@ -1,7 +1,7 @@
 // 命令面板（Ctrl/⌘ K）：一个输入框里既能跳到节点，也能执行任何操作。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal } from 'antd'
-import { CornerDownLeft, Download, FileStack, KeyRound, LogOut, Plus, Power, PowerOff, RefreshCw, RotateCcw, Search, Server, Settings, Trash2, X, Zap } from 'lucide-react'
+import { CornerDownLeft, Download, FileKey2, FileStack, KeyRound, LogOut, Plus, Power, PowerOff, RefreshCw, RotateCcw, Search, Server, Settings, Trash2, Upload, X, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { matchesSearch, protocolLabel } from '../core/nodeView'
 import { Kbd } from '../shared/primitives'
@@ -59,6 +59,8 @@ export function CommandPalette({ open, onClose, ctl, session, onJump }) {
           ]
         : []),
       ...(ctl.runtime?.degraded ? [{ id: 'restart', icon: RotateCcw, label: t('runtime_restart'), run: () => ctl.restartRuntime() }] : []),
+      { id: 'backup-export', icon: FileKey2, label: t('backup_menu_export'), run: () => ctl.open({ kind: 'backup', tab: 'export' }) },
+      { id: 'backup-import', icon: Upload, label: t('backup_menu_import'), run: () => ctl.open({ kind: 'backup', tab: 'import' }) },
       { id: 'settings', icon: Settings, label: t('settings'), run: () => ctl.open({ kind: 'settings' }) },
       { id: 'logout', icon: LogOut, label: t('logout'), run: () => session.logout() },
     ]

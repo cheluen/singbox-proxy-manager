@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Form, Input, Modal, Select, Switch } from 'antd'
-import { Lock, Pencil, Plus, RefreshCw, ShieldCheck, ShieldOff, Zap } from 'lucide-react'
+import { Download, Lock, Pencil, Plus, RefreshCw, ShieldCheck, ShieldOff, Upload, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatDateTime, protocolLabel } from '../core/nodeView'
 import { UpstreamDefinitionEditor } from './NodeDialogs'
@@ -268,6 +268,22 @@ function SettingsFormBody({ ctl, onDone }) {
           </Form.Item>
         </div>
         {newSecret ? <p className="sb-form-note">{t('relogin_notice')}</p> : null}
+      </section>
+
+      <section className="sb-form-section" data-testid="settings-backup-section">
+        <h3 className="sb-form-section__title">{t('backup_title')}</h3>
+        <div className="sb-inline-card">
+          <div className="sb-inline-card__text">
+            <strong>{t('backup_settings_card_title')}</strong>
+            <span>{t('backup_settings_card_desc')}</span>
+          </div>
+          <Button icon={<Download size={14} strokeWidth={1.75} />} onClick={() => ctl.open({ kind: 'backup', tab: 'export' })} data-testid="settings-open-backup-export">
+            {t('backup_tab_export')}
+          </Button>
+          <Button icon={<Upload size={14} strokeWidth={1.75} />} onClick={() => ctl.open({ kind: 'backup', tab: 'import' })} data-testid="settings-open-backup-import">
+            {t('backup_tab_import')}
+          </Button>
+        </div>
       </section>
 
       <div className="sb-form-footer">

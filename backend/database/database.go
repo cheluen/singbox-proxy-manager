@@ -60,6 +60,14 @@ func DialectFor(db *sql.DB) Dialect {
 }
 
 func Open(configDir string) (*sql.DB, error) {
+	return openConfigured(configDir, false)
+}
+
+func OpenExisting(configDir string) (*sql.DB, error) {
+	return openConfigured(configDir, true)
+}
+
+func openConfigured(configDir string, existing bool) (*sql.DB, error) {
 	if dbURL := firstNonEmptyEnv("DATABASE_URL", "POSTGRES_DATABASE_URL", "POSTGRES_URL", "PGSQL_DATABASE_URL", "PGSQL", "MYSQL_DATABASE_URL", "MYSQL"); dbURL != "" {
 		db, dialect, err := OpenURL(dbURL)
 		if err != nil {
@@ -98,7 +106,7 @@ func Open(configDir string) (*sql.DB, error) {
 		log.Printf("Turso config incomplete (need both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN), falling back to local sqlite")
 	}
 
-	return openSQLite(configDir)
+	return openSQLite(configDir, existing)
 }
 
 func logSelectedDatabase(dialect Dialect) {
@@ -148,7 +156,7 @@ func firstNonEmptyEnv(keys ...string) string {
 	return ""
 }
 
-func openSQLite(configDir string) (*sql.DB, error) {
+func openSQLite(configDir string, existing bool) (*sql.DB, error) {
 	sqliteHook.Do(func() {
 		sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
 			if _, err := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON", nil); err != nil {
@@ -165,7 +173,18 @@ func openSQLite(configDir string) (*sql.DB, error) {
 	})
 
 	dbPath := filepath.Join(configDir, "proxy.db")
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath
+	if existing {
+		if _, err := os.Stat(dbPath); err != nil {
+			return nil, fmt.Errorf("打开现有 SQLite 数据库：%w", err)
+		}
+		absolute, err := filepath.Abs(dbPath)
+		if err != nil {
+			return nil, err
+		}
+		dsn = (&url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: "mode=rw"}).String()
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}

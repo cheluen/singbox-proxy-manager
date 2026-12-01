@@ -892,6 +892,7 @@ jobs:
           npm run test:e2e:full-stack-system
           npm run test:e2e:full-stack-node-list
           npm run test:e2e:full-stack-features
+          npm run test:e2e:full-stack-backup
 
       - name: 验证预压缩静态资源与真实浏览器协商
         working-directory: frontend

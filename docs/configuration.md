@@ -1,6 +1,6 @@
 # 配置、数据库与运维指南
 
-本文档提供 SingBox Proxy Manager（`1.7.38`）完整的环境变量参考、多数据库配置、数据持久化、健康检查、安全加固与故障排查指南。
+本文档提供 SingBox Proxy Manager（`1.7.39`）完整的环境变量参考、多数据库配置、数据持久化、健康检查、安全加固与故障排查指南。
 
 ---
 
@@ -33,6 +33,7 @@
 | `TRUSTED_PROXIES` | 空（不信任任何代理） | 逗号分隔 IP / CIDR | R | 反向代理可信列表（如 `127.0.0.1,10.0.0.0/8`），供 Gin 获取真实客户端 IP 用于登录限流 |
 | `CORS_ALLOWED_ORIGINS` | 空（关闭跨域） | 逗号分隔精确 Origin | R | 跨域白名单（忽略 `*`）；允许方法为 `GET/POST/PUT/PATCH/DELETE/OPTIONS` |
 | `API_MAX_BODY_BYTES` | `1048576`（1 MiB） | 整数；`<= 0` 关闭限制 | R | API 请求正文最大字节数 |
+| `BACKUP_MAX_UPLOAD_BYTES` | `16777216`（16 MiB） | 正整数（非正值回退 16 MiB） | R | `/api/backup/inspect` 与 `/api/backup/import` 的单文件加密备份上传上限（实际取与 `API_MAX_BODY_BYTES` 的较大值） |
 | `HTTP_READ_HEADER_TIMEOUT` | `5s` | Go duration | R | HTTP 读取请求头超时 |
 | `HTTP_READ_TIMEOUT` | `15s` | Go duration | R | HTTP 完整请求读取超时 |
 | `HTTP_WRITE_TIMEOUT` | `2m` | Go duration | R | HTTP 响应写入超时 |
@@ -182,6 +183,7 @@ config/
 ### 5.1 版本升级与模式切换
 
 > **版本原地升级说明**：
+> - **从 `1.7.38` 升级至 `1.7.39`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；新增 Web 面板与 CLI「单文件加密备份（`.spm-backup`）」导入/导出能力（PBKDF2-SHA256 默认 `600000` 次 + AES-256-GCM + AAD 信封认证，不包含日志数据），支持脱敏导出、选择性按 ID 增量恢复、本机配置保留、原 `config.json` 自动留存备份至 `<CONFIG_DIR>/backups/` 以及 `BACKUP_MAX_UPLOAD_BYTES` 上传体积上限配置。
 > - **从 `1.7.37` 升级至 `1.7.38`**：无破坏性表结构变更，四类数据库均可直接原地无缝升级；移除单实例数据库租约（`SBPM_INSTANCE_LEASE_*` 环境变量不再使用，旧库遗留的 `manager_instance_lock` 表保持兼容不主动删除，同一数据库仍仅支持单实例部署），将 Turso 独立日志库的 4 秒超时收口为独立连接器包装器以消除对主库 Turso 的误伤，并将启动期管理员密码的 `bcrypt` 校验与哈希移出数据库事务。
 > - **从 `1.7.36` 升级至 `1.7.37`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；新增 `POST /api/nodes/batch-enabled` 批量开启/关闭节点接口与命令面板联动，优化批量操作悬浮条进退场动效与多视口响应式折叠布局，并修复状态提示 Toast 偶发遮挡顶栏控件的问题。
 > - **从 `1.7.35` 升级至 `1.7.36`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；优化「当前连接」离线客户端 IP 地区表存储与查询架构（改为分块 raw DEFLATE 压缩 + `< 1 KB` 稀疏块索引 + 1024 项 `/24`/`/48` LRU 缓存 + 复用解码器，未触及压缩块驻留只读段），首次公网查询后的常驻堆内存由约 `2.13 MiB` 降至约 `100 KiB`。
