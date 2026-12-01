@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	appdb "sb-proxy/backend/database"
 	"sb-proxy/backend/models"
 )
 
@@ -110,26 +109,18 @@ func TestNodeMutationDoesNotHoldSQLiteDuringRuntimeWork(t *testing.T) {
 			handler := newTestHandler(t, nil)
 			handler.db.SetMaxOpenConns(1)
 			nodeID := insertTestNode(t, handler.db)
-			t.Setenv("SBPM_INSTANCE_LEASE_DURATION", "5s")
-			t.Setenv("SBPM_INSTANCE_LEASE_HEARTBEAT", "1s")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			lease, err := appdb.AcquireInstanceLease(ctx, handler.db)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = lease.Release(context.Background()) }()
-			leaseErrors := lease.Monitor(ctx)
 			directory := t.TempDir()
 			marker := filepath.Join(directory, "runtime-started")
 			binary := filepath.Join(directory, "slow-sing-box")
-			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"%s\" ]; then touch '%s'; fi\nif [ \"$1\" = check ]; then %s exit 0; fi\nexec sleep 300\n", phase, marker, map[string]string{"check": "sleep 6;", "run": ""}[phase])
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"%s\" ]; then touch '%s'; fi\nif [ \"$1\" = check ]; then %s exit 0; fi\nexec sleep 300\n", phase, marker, map[string]string{"check": "sleep 2;", "run": ""}[phase])
 			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("SINGBOX_BINARY", binary)
 			if phase == "run" {
-				t.Setenv("SBPM_SINGBOX_STARTUP_GRACE", "6s")
+				t.Setenv("SBPM_SINGBOX_STARTUP_GRACE", "2s")
 			}
 			done := make(chan error, 1)
 			go func() {
@@ -156,7 +147,7 @@ func TestNodeMutationDoesNotHoldSQLiteDuringRuntimeWork(t *testing.T) {
 			}
 			readCtx, cancelRead := context.WithTimeout(ctx, 300*time.Millisecond)
 			var name string
-			err = handler.db.QueryRowContext(readCtx, "SELECT name FROM proxy_nodes WHERE id = ?", nodeID).Scan(&name)
+			err := handler.db.QueryRowContext(readCtx, "SELECT name FROM proxy_nodes WHERE id = ?", nodeID).Scan(&name)
 			cancelRead()
 			if err != nil {
 				t.Errorf("runtime work blocked database reads: %v", err)
@@ -165,11 +156,6 @@ func TestNodeMutationDoesNotHoldSQLiteDuringRuntimeWork(t *testing.T) {
 			}
 			if err := <-done; err != nil {
 				t.Fatalf("mutation failed: %v", err)
-			}
-			select {
-			case err := <-leaseErrors:
-				t.Errorf("runtime work caused lease loss: %v", err)
-			default:
 			}
 			if err := handler.db.QueryRow("SELECT name FROM proxy_nodes WHERE id = ?", nodeID).Scan(&name); err != nil || name != "changed" {
 				t.Fatalf("candidate was not committed: name=%q err=%v", name, err)

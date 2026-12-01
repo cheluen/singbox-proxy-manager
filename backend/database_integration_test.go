@@ -130,7 +130,6 @@ func runDatabaseIntegrationContract(t *testing.T, db *sql.DB) {
 		t.Fatalf("init db (%s): %v", dialect, err)
 	}
 	verifyLegacyPasswordSetupStateAbsent(t, db)
-	verifyInstanceLeaseContract(t, db)
 	verifyNodeListColumnWidthsContract(t, db)
 
 	// Keep the payload above MySQL TEXT's 64 KiB limit. Protocol configs can
@@ -669,32 +668,6 @@ func verifyMySQLLongTextContract(t *testing.T, db *sql.DB) {
 				defaultValue.String,
 			)
 		}
-	}
-}
-
-func verifyInstanceLeaseContract(t *testing.T, db *sql.DB) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	first, err := appdb.AcquireInstanceLease(ctx, db)
-	if err != nil {
-		t.Fatalf("acquire first instance lease: %v", err)
-	}
-	if _, err := appdb.AcquireInstanceLease(ctx, db); !errors.Is(err, appdb.ErrManagerInstanceActive) {
-		_ = first.Release(context.Background())
-		t.Fatalf("second manager was not rejected: %v", err)
-	}
-	if err := first.Release(ctx); err != nil {
-		t.Fatalf("release first instance lease: %v", err)
-	}
-
-	second, err := appdb.AcquireInstanceLease(ctx, db)
-	if err != nil {
-		t.Fatalf("acquire instance lease after handoff: %v", err)
-	}
-	if err := second.Release(ctx); err != nil {
-		t.Fatalf("release handoff instance lease: %v", err)
 	}
 }
 

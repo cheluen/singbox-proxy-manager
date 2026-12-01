@@ -1,6 +1,6 @@
 # 配置、数据库与运维指南
 
-本文档提供 SingBox Proxy Manager（`1.7.37`）完整的环境变量参考、多数据库配置、数据持久化、健康检查、安全加固与故障排查指南。
+本文档提供 SingBox Proxy Manager（`1.7.38`）完整的环境变量参考、多数据库配置、数据持久化、健康检查、安全加固与故障排查指南。
 
 ---
 
@@ -74,7 +74,7 @@
 | `SBPM_NODES_VIRTUAL_THRESHOLD` | `120` | 非负整数 | R / F | 前端节点列表首批及每次滚动追加渲染行数；设为 `0` 表示一次全量渲染 |
 | `SBPM_IPCHECK_URLS` | 内置 7 个公共服务 | 逗号或空白分隔 HTTP(S) URL | R | 自定义出口 IP 检测端点列表；默认并发竞速查询 `ip2location / ip.sb / ipwho.is / ipapi.co / myip / ipify / ip-api` |
 
-### 2.4 数据库连接与单实例租约
+### 2.4 数据库连接
 
 | 变量名 | 默认值 | 合法范围 / 说明 | 适用 |
 | --- | --- | --- | --- |
@@ -91,8 +91,6 @@
 | `DB_MAX_OPEN_CONNS` | `10` | 非负整数，仅对 PostgreSQL / MySQL 生效；`0` 表示不限制最大打开连接数 | R |
 | `DB_MAX_IDLE_CONNS` | `5` | 非负整数，仅对 PostgreSQL / MySQL 生效；`0` 表示不保留空闲连接 | R |
 | `DB_CONN_MAX_LIFETIME` | MySQL `3m`<br/>PostgreSQL `30m` | 非负 Go duration，仅对 PostgreSQL / MySQL 生效；`0` 表示不限寿命 | R |
-| `SBPM_INSTANCE_LEASE_DURATION` | `30s` | `5s–10m`；单实例数据库租约有效期 | R |
-| `SBPM_INSTANCE_LEASE_HEARTBEAT` | 二进制 `lease/3`<br/>Compose `10s` | `1s–lease/2`；单实例租约心跳续期周期 | R |
 
 ### 2.5 版本更新提示
 
@@ -122,7 +120,7 @@
 
 ---
 
-## 3. 数据库选型与单实例租约
+## 3. 数据库选型与单实例部署
 
 ### 3.1 数据库优先级与方言特性
 
@@ -140,16 +138,14 @@
 - `proxy_nodes`：节点所属分组（`group_id`）、出站/策略配置（含 `member_sources` 整组同步来源）、入站端口（无端口存 `NULL`）/入站模式（`inbound_mode`，`mixed` 或 `https`）/认证/复用、前置代理定义、出口检测状态（`check_status` / `check_error`）与订阅同步标识（`subscription_key` / `subscription_name`）。
 - `settings`：全局单例配置、管理员密码与环境指纹、`auth_generation`、全局前置代理、入站 TLS 已选证书与私钥逻辑路径（`inbound_tls_cert_path` / `inbound_tls_key_path`）、前端节点列表自定义列宽（`node_list_column_widths`）及日志持久化配置（`log_settings_json`）。
 - `admin_sessions`：登录会话 SHA-256 哈希、密码代次、有效期、登录 IP 与 User-Agent。
-- `manager_instance_lock`：单实例数据库租约锁。
 - `log_events` / `traffic_buckets`（按需创建）：仅当管理员显式启用日志持久化并选择 `store_mode=primary` 时在主库自动创建；选择 `local_sqlite` 或 `independent` 时创建在对应日志目标库中。
 
-### 3.2 单实例约束（重要）
+### 3.2 单实例部署约束（重要）
 
-**接入远程数据库（PostgreSQL / MySQL / Turso）用于异地持久化与备份，不等于支持多副本同时运行。**
+**接入远程数据库（PostgreSQL / MySQL / Turso）用于异地持久化与备份，同一数据库仅支持单实例部署。**
 
-- 管理进程启动时会以随机 16 字节 `owner_id` 争抢 `manager_instance_lock` 单例租约，并按心跳周期持续续租。
-- 第二个实例尝试连接同一数据库且租约尚未过期时，会直接拒绝启动；运行中实例若持续续租失败或丢失所有权，会主动终止进程，防止双写破坏端口映射与 `sing-box` 一致性。
-- 正常退出时自动释放租约；异常强杀后等待不超过 `SBPM_INSTANCE_LEASE_DURATION`（默认 `30s`）新实例即可接管。注意租约时间戳依赖宿主机系统时钟，跨机切换迁移时请确保宿主机时间同步（NTP）。
+- 请勿同时启动多个管理实例连接同一数据库，以免并发写入破坏入站端口映射与 `sing-box` 运行态一致性。
+- 从旧版本原地升级时，系统不再使用也不会主动删除历史库中遗留的 `manager_instance_lock` 表，可直接平滑升级。
 
 ---
 
@@ -186,6 +182,7 @@ config/
 ### 5.1 版本升级与模式切换
 
 > **版本原地升级说明**：
+> - **从 `1.7.37` 升级至 `1.7.38`**：无破坏性表结构变更，四类数据库均可直接原地无缝升级；移除单实例数据库租约（`SBPM_INSTANCE_LEASE_*` 环境变量不再使用，旧库遗留的 `manager_instance_lock` 表保持兼容不主动删除，同一数据库仍仅支持单实例部署），将 Turso 独立日志库的 4 秒超时收口为独立连接器包装器以消除对主库 Turso 的误伤，并将启动期管理员密码的 `bcrypt` 校验与哈希移出数据库事务。
 > - **从 `1.7.36` 升级至 `1.7.37`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；新增 `POST /api/nodes/batch-enabled` 批量开启/关闭节点接口与命令面板联动，优化批量操作悬浮条进退场动效与多视口响应式折叠布局，并修复状态提示 Toast 偶发遮挡顶栏控件的问题。
 > - **从 `1.7.35` 升级至 `1.7.36`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；优化「当前连接」离线客户端 IP 地区表存储与查询架构（改为分块 raw DEFLATE 压缩 + `< 1 KB` 稀疏块索引 + 1024 项 `/24`/`/48` LRU 缓存 + 复用解码器，未触及压缩块驻留只读段），首次公网查询后的常驻堆内存由约 `2.13 MiB` 降至约 `100 KiB`。
 > - **从 `1.7.34` 升级至 `1.7.35`**：无数据库表结构变更，四类数据库均可直接原地无缝升级；新增 `ssh` 实体出站协议、`urltest`（最低延迟）策略出站、共享策略受控并发与空闲懒暂停探测，以及「当前连接」离线客户端 IP 地区/内网识别与 Mixed / HTTPS 双通道拆分展示。
@@ -224,7 +221,6 @@ GitHub Release 提供 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`USER_AGREEMENT.md`
 | --- | --- |
 | 启动报错：未同意用户协议（`User agreement not accepted`） | 先阅读 `USER_AGREEMENT.md`。独立二进制请在交互式终端首次运行并输入 `y`；Docker 或非交互式部署请在 `.env` 的 `ADMIN_PASSWORD` 上方或容器环境变量设置 `ACCEPT_USER_AGREEMENT=true`。 |
 | 启动报错：新库缺少管理员密码 | 检查 `.env` 中 `ADMIN_PASSWORD` 是否非空且不超过 `72` 字节；独立二进制确认 `.env` 位于可执行文件同目录或当前工作目录。 |
-| 启动报错：未能获取数据库实例租约 | 确认同一数据库没有另一个正在运行的管理实例；若前一个实例异常崩溃，等待 `30s`（`SBPM_INSTANCE_LEASE_DURATION`）租约过期后重试。 |
 | 顶部出现「sing-box 运行异常」降级横幅 | 查看容器日志（`docker compose --profile ghcr logs --tail=100`）或 `<CONFIG_DIR>/singbox.log`；核查端口冲突或节点参数异常，修正后点击横幅中的「重启内核」。 |
 | 代理端口无法连接 | 1) 检查节点是否处于「启用」状态；2) 宿主机使用 `ss -tulpn` 确认对应入站端口已监听；3) 检查云安全组与宿主机防火墙规则；4) 如开启了入站认证，确认账密匹配。 |
 | 出口 IP 检测超时或报 `429` | 1) 确认节点自身出站链路连通；2) Mixed 模式下默认先走 HTTP 入站失败再回退 SOCKS5，HTTPS 入站模式仅走 HTTPS 且不回退 SOCKS5；内置 7 个公共检测接口在高并发时可能触发上游限流，可调低 `SBPM_BATCH_CHECK_IP_CONCURRENCY` 或通过 `SBPM_IPCHECK_URLS` 指定自建检测接口。 |

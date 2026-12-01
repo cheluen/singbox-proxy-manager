@@ -1,6 +1,6 @@
 # 系统架构与核心机制
 
-本文档基于 `1.7.37` 源码梳理 SingBox Proxy Manager 的核心架构、运行时生命周期与安全边界。
+本文档基于 `1.7.38` 源码梳理 SingBox Proxy Manager 的核心架构、运行时生命周期与安全边界。
 
 ## 1. 总体定位与架构
 
@@ -16,7 +16,7 @@ flowchart LR
         Auth["鉴权与会话 / 登录限流"]
         Mutator["配置预演 / 比较提交 / 补偿回滚"]
         Watcher["内核守护与指数退避自愈"]
-        DB[("SQLite / PostgreSQL /<br/>MySQL / Turso + 单实例租约")]
+        DB[("SQLite / PostgreSQL /<br/>MySQL / Turso（单实例部署）")]
         KernelPkg["内置内核校验释放<br/>(bundled_kernel)"]
     end
 
@@ -40,7 +40,7 @@ flowchart LR
 
 | 组件 | 固定基线 | 源码依据 |
 | --- | --- | --- |
-| 应用版本 | `1.7.37`（后端嵌入 `version.txt`） | `internal/version/version.txt` |
+| 应用版本 | `1.7.38`（后端嵌入 `version.txt`） | `internal/version/version.txt` |
 | 容器基础镜像 | `alpine:3.24`（多架构静态二进制运行环境） | `Dockerfile`、`Dockerfile.release` |
 | Go 工具链 | **精确 `1.26.11`**（发行与内核构建强校验） | `go.mod`、`scripts/verify-go-build.sh` |
 | sing-box 内核 | **固定 `1.12.12`**（Go 1.26.11 重编译） | `scripts/build-sing-box.sh` |
@@ -54,7 +54,7 @@ flowchart LR
 | `backend/` | HTTP 服务入口（`main.go`）、自探针健康检查（`healthcheck.go`）、静态预压缩分发（`static_assets.go`）及各业务子包 |
 | `backend/api/` | 路由处理器、会话认证、登录防爆破限流、节点/分组/订阅/策略/观测接口与变更协调（`node_mutation*.go`、`groups.go`、`subscriptions.go`、`policy_nodes.go`、`observability.go`） |
 | `backend/models/` | 节点、分组、策略与协议结构体、严格 JSON 校验、DDL 建表、分组迁移（`group_migration.go`）、查询与环境密码指纹同步 |
-| `backend/database/` | 多数据库驱动选择、连接池、MySQL DSN 规范化、独立日志库连接器（`log_target.go`）、PostgreSQL 占位符转换（`rebind.go`）、单实例数据库租约（`instance_lease.go`） |
+| `backend/database/` | 多数据库驱动选择、连接池、MySQL DSN 规范化、独立日志库连接器（`log_target.go`）、PostgreSQL 占位符转换（`rebind.go`） |
 | `backend/services/` | `sing-box` 配置生成与进程生命周期、原子应用（`runtime_applier.go`）、脱敏与日志轮转（`singbox_log.go`）、策略 SOCKS5 调度器（`policy_dispatch.go`）、按需连接监控/轻量离线客户端 IP 地区查询与日志/流量持久化（`connections.go`、`ipgeo.go`、`observability.go`、`log_store.go`、`log_query.go`）、资源/环境隔离、16 种协议链接编解码、批量导入与订阅 SSRF 防护、出口与前置 IP 检测、前置防环路 |
 | `internal/agreement/` | 嵌入 `USER_AGREEMENT.md` 正文，负责首次启动终端交互确认、同意哈希落盘与 `ACCEPT_USER_AGREEMENT` 环境变量门禁 |
 | `internal/kernel/` | 统一发行版内置内核嵌入、SHA-256 校验释放（`bundled_kernel` tag）；开发构建回退为空路径 |
@@ -129,10 +129,10 @@ flowchart LR
 
 ### 3.3 崩溃守护与降级恢复
 
-- **启动顺序与可恢复性**：主程序依次完成环境变量与时区加载、用户协议门禁、数据库与单实例租约初始化、表结构迁移、管理员密码同步、内置内核释放和 Web 路由栈准备，再尝试应用数据库配置并启动 HTTP 监听。前述基础初始化步骤失败会直接退出；若仅在应用 `sing-box` 运行配置时失败，系统会进入降级状态并继续启动管理后台，方便管理员登录排查或修复。
+- **启动顺序与可恢复性**：主程序依次完成环境变量与时区加载、用户协议门禁、数据库初始化、表结构迁移、管理员密码同步、内置内核释放和 Web 路由栈准备，再尝试应用数据库配置并启动 HTTP 监听。前述基础初始化步骤失败会直接退出；若仅在应用 `sing-box` 运行配置时失败，系统会进入降级状态并继续启动管理后台，方便管理员登录排查或修复。
 - **指数退避自愈**：后台 watcher 捕获 `sing-box` 非预期退出后，按指数退避自动重试（默认最多 `5` 次，基准延迟 `1s`，序列 `1s / 2s / 4s / 8s / 16s`，默认上限 `30s`）。当发生下一次非预期退出时，若此前连续存活时长已达到 `SBPM_SINGBOX_RECOVERY_STABLE_WINDOW`（默认 `1m`），会先清零既往恢复失败计数再重新计次。
 - **last-good 降级保护**：若当前配置无法启动，守护进程会尝试回退至 `config.json.last-good` 恢复代理转发；只要当前运行配置哈希（`active_config_hash`）与期望哈希（`desired_config_hash`）不一致，运行状态接口（`/api/runtime/status`）会保持 `degraded: true`，前端顶部弹出错误横幅并提供「重启内核」入口。注意：包含内部策略调度入口（`internal-policy-dispatch-in`）的快照依赖内存中的策略调度器配套，冷启动无法仅凭磁盘快照重建策略转发，需从数据库重新应用。
-- **跨平台孤儿进程防护**：Linux 平台借助 `Pdeathsig` 与独立进程组；macOS / FreeBSD 平台通过父进程生命周期管道 watchdog 与进程组确保主进程退出时彻底回收 `sing-box`（停止内核时采用进程组强制终止，而非代理连接优雅排空）。主程序优雅关闭时依次排空 HTTP 连接、停止内核、取消恢复器并释放数据库租约。
+- **跨平台孤儿进程防护**：Linux 平台借助 `Pdeathsig` 与独立进程组；macOS / FreeBSD 平台通过父进程生命周期管道 watchdog 与进程组确保主进程退出时彻底回收 `sing-box`（停止内核时采用进程组强制终止，而非代理连接优雅排空）。主程序优雅关闭时依次排空 HTTP 连接、停止内核并刷新关闭日志存储。
 
 ---
 

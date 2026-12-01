@@ -19,10 +19,7 @@ const BASE_URL = `http://127.0.0.1:${HTTP_PORT}`
 const ADMIN_PASSWORD = 'full-stack-upstream-password'
 const ARTIFACT_DIR = process.env.E2E_ARTIFACT_DIR || ''
 const BACKEND_READY_TIMEOUT = Number(process.env.E2E_BACKEND_READY_TIMEOUT_MS || 30000)
-const STRESS_LEASE_DURATION = process.env.E2E_STRESS_LEASE_DURATION || '5s'
-const STRESS_LEASE_HEARTBEAT = process.env.E2E_STRESS_LEASE_HEARTBEAT || '1s'
-const STRESS_LEASE_MS = Number(STRESS_LEASE_DURATION.match(/^(\d+(?:\.\d+)?)s$/)?.[1]) * 1000
-const SLOW_CHECK_SECONDS = Math.max(6, Math.ceil(STRESS_LEASE_MS / 1000) + 1)
+const SLOW_CHECK_SECONDS = 6
 const STRESS_START_TIMEOUT = Number(process.env.E2E_STRESS_START_TIMEOUT_MS || 5000)
 const STRESS_READ_TIMEOUT = Number(process.env.E2E_STRESS_READ_TIMEOUT_MS || 1500)
 
@@ -159,8 +156,6 @@ const entryByTag = (entries, tag) =>
 if (!BACKEND_BINARY || !SINGBOX_BINARY) {
   throw new Error('SBPM_E2E_BACKEND_BINARY and SINGBOX_TEST_BINARY are required')
 }
-assert(Number.isFinite(STRESS_LEASE_MS) && STRESS_LEASE_MS > 0, 'Stress lease duration must use seconds')
-assert(SLOW_CHECK_SECONDS <= 100, 'Stress lease duration exceeds the validation timeout limit')
 assert(Number.isFinite(BACKEND_READY_TIMEOUT) && BACKEND_READY_TIMEOUT > 0, 'Backend readiness timeout must be positive')
 assert(Number.isSafeInteger(STRESS_START_TIMEOUT) && STRESS_START_TIMEOUT > 0 && STRESS_START_TIMEOUT <= BACKEND_READY_TIMEOUT, 'Stress start timeout must be positive and within the backend readiness timeout')
 assert(Number.isSafeInteger(STRESS_READ_TIMEOUT) && STRESS_READ_TIMEOUT > 0 && STRESS_READ_TIMEOUT < SLOW_CHECK_SECONDS * 1000, 'Stress read timeout must be shorter than the slow validation')
@@ -498,13 +493,11 @@ try {
     SINGBOX_BINARY: slowBinary, SBPM_REAL_KERNEL: SINGBOX_BINARY, SBPM_SLOW_MARKER: slowMarker,
     SINGBOX_ENV_ALLOWLIST: 'SBPM_REAL_KERNEL,SBPM_SLOW_MARKER',
     SBPM_SINGBOX_CHECK_TIMEOUT: `${SLOW_CHECK_SECONDS + 10}s`,
-    SBPM_SINGBOX_STARTUP_GRACE: '6s', SBPM_INSTANCE_LEASE_DURATION: STRESS_LEASE_DURATION,
-    SBPM_INSTANCE_LEASE_HEARTBEAT: STRESS_LEASE_HEARTBEAT,
+    SBPM_SINGBOX_STARTUP_GRACE: '6s',
   })
   await waitForHTTP(`${BASE_URL}/api/version`, { timeoutMs: BACKEND_READY_TIMEOUT })
   fs.rmSync(slowMarker, { force: true })
   const headers = { Authorization: `Bearer ${reloginBody.token}`, 'Content-Type': 'application/json' }
-  const slowMutationStartedAt = Date.now()
   let mutationComplete = false
   const pendingMutation = fetch(`${BASE_URL}/api/nodes/${concurrentID}`, {
     method: 'PATCH', headers, body: JSON.stringify({ enabled: false }),
@@ -533,11 +526,9 @@ try {
   }
   const slowResult = await pendingMutation
   assert(slowResult.status === 200, `Slow mutation failed: ${JSON.stringify(slowResult)}`)
-  // 远程数据库每次读取有网络延迟，用实际耗时而非读取次数验证跨租约压力。
-  assert(Date.now() - slowMutationStartedAt > Math.max(STRESS_LEASE_MS, 7500), 'Slow mutation did not span the lease window')
   assert(responsiveReads >= 2, 'Manager did not remain responsive during slow runtime work')
   const runtimeResponse = await fetch(`${BASE_URL}/api/runtime/status`, { headers })
-  assert(runtimeResponse.status === 200 && backend.exitCode === null, 'Manager exited after losing its lease')
+  assert(runtimeResponse.status === 200 && backend.exitCode === null, 'Manager became unavailable after slow runtime work')
 
   const unexpectedConsoleErrors = consoleErrors.filter(
     (line) =>

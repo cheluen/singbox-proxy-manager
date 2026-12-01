@@ -3,16 +3,18 @@ package models
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	appdb "sb-proxy/backend/database"
 )
@@ -356,6 +358,86 @@ func TestReconcileAdminPasswordUnchangedEnvironmentPreservesPanelPasswordAndSess
 	if sessionCount != 1 {
 		t.Fatalf("expected sessions to remain when env password unchanged, got %d", sessionCount)
 	}
+}
+
+func TestReconcileAdminPasswordTransactionScope(testingT *testing.T) {
+	const originalPassword = "original-environment-value"
+	const changedPassword = "changed-environment-value"
+	hash, err := bcrypt.GenerateFromPassword([]byte(originalPassword), bcrypt.MinCost)
+	if err != nil {
+		testingT.Fatal(err)
+	}
+	for _, test := range []struct {
+		name                string
+		environmentPassword string
+		fingerprint         string
+		wantCalls           []string
+	}{
+		{name: "仅使用有效的库密码", wantCalls: []string{"query"}},
+		{name: "环境密码未变化", environmentPassword: originalPassword, fingerprint: string(hash), wantCalls: []string{"query"}},
+		{name: "首次记录指纹", environmentPassword: changedPassword, wantCalls: []string{"query", "begin", "exec"}},
+		{name: "更新密码并撤销会话", environmentPassword: changedPassword, fingerprint: string(hash), wantCalls: []string{"query", "begin", "exec", "exec"}},
+	} {
+		testingT.Run(test.name, func(testingT *testing.T) {
+			connector := &reconcileAdminPasswordConnector{}
+			db := sql.OpenDB(connector)
+			defer db.Close()
+			if err := InitDB(db); err != nil {
+				testingT.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE settings SET admin_password = ?, admin_password_env_fingerprint = ? WHERE singleton_key = 1`,
+				string(hash), test.fingerprint); err != nil {
+				testingT.Fatal(err)
+			}
+			connector.calls = nil
+			if err := ReconcileAdminPassword(db, test.environmentPassword); err != nil {
+				testingT.Fatal(err)
+			}
+			if !slices.Equal(connector.calls, test.wantCalls) {
+				testingT.Fatalf("数据库调用顺序为 %v，期望 %v", connector.calls, test.wantCalls)
+			}
+		})
+	}
+}
+
+type reconcileAdminPasswordConnector struct {
+	calls []string
+}
+
+func (connector *reconcileAdminPasswordConnector) Driver() driver.Driver {
+	return &sqlite.Driver{}
+}
+
+func (connector *reconcileAdminPasswordConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := connector.Driver().Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return &reconcileAdminPasswordConn{Conn: conn, connector: connector}, nil
+}
+
+type reconcileAdminPasswordConn struct {
+	driver.Conn
+	connector *reconcileAdminPasswordConnector
+}
+
+func (conn *reconcileAdminPasswordConn) Begin() (driver.Tx, error) {
+	return conn.BeginTx(context.Background(), driver.TxOptions{})
+}
+
+func (conn *reconcileAdminPasswordConn) BeginTx(ctx context.Context, options driver.TxOptions) (driver.Tx, error) {
+	conn.connector.calls = append(conn.connector.calls, "begin")
+	return conn.Conn.(driver.ConnBeginTx).BeginTx(ctx, options)
+}
+
+func (conn *reconcileAdminPasswordConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	conn.connector.calls = append(conn.connector.calls, "query")
+	return conn.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+}
+
+func (conn *reconcileAdminPasswordConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	conn.connector.calls = append(conn.connector.calls, "exec")
+	return conn.Conn.(driver.ExecerContext).ExecContext(ctx, query, args)
 }
 
 func TestReconcileAdminPasswordStartupRules(t *testing.T) {

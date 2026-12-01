@@ -3,9 +3,8 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -14,37 +13,203 @@ import (
 	"github.com/tursodatabase/libsql-client-go/libsql"
 )
 
-type libSQLTransport struct{ base http.RoundTripper }
-type timedResponseBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
+const tursoLogTimeout = 4 * time.Second
 
-func (body timedResponseBody) Close() error {
-	defer body.cancel()
-	return body.ReadCloser.Close()
-}
-
-func (transport libSQLTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, bounded := req.Context().Deadline(); bounded || !strings.HasPrefix(req.Header.Get("X-Libsql-Client-Version"), "libsql-remote-go-") || !strings.HasSuffix(req.URL.Path, "/v2/pipeline") {
-		return transport.base.RoundTrip(req)
+func withTursoLogTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), 4*time.Second)
-	response, err := transport.base.RoundTrip(req.Clone(ctx))
+	return context.WithTimeout(ctx, timeout)
+}
+
+type tursoLogConnector struct {
+	driver.Connector
+	timeout time.Duration
+}
+
+func (connector tursoLogConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	ctx, cancel := withTursoLogTimeout(ctx, connector.timeout)
+	defer cancel()
+	conn, err := connector.Connector.Connect(ctx)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	response.Body = timedResponseBody{response.Body, cancel}
-	return response, nil
+	return tursoLogConn{conn, connector.timeout}, nil
 }
 
-func init() {
-	base := http.DefaultClient.Transport
-	if base == nil {
-		base = http.DefaultTransport
+type tursoLogConn struct {
+	driver.Conn
+	timeout time.Duration
+}
+
+func (conn tursoLogConn) Prepare(query string) (driver.Stmt, error) {
+	return conn.PrepareContext(context.Background(), query)
+}
+
+func (conn tursoLogConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	preparer, ok := conn.Conn.(driver.ConnPrepareContext)
+	if !ok {
+		return nil, driver.ErrSkip
 	}
-	http.DefaultClient.Transport = libSQLTransport{base}
+	ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	stmt, err := preparer.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return tursoLogStmt{stmt, conn.timeout}, nil
+}
+
+func (conn tursoLogConn) Begin() (driver.Tx, error) {
+	return conn.BeginTx(context.Background(), driver.TxOptions{})
+}
+
+func (conn tursoLogConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	beginner, ok := conn.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	tx, err := beginner.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	execer, _ := conn.Conn.(driver.ExecerContext)
+	return tursoLogTx{tx, execer, conn.timeout}, nil
+}
+
+func (conn tursoLogConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	execer, ok := conn.Conn.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+	defer cancel()
+	return execer.ExecContext(ctx, query, args)
+}
+
+func (conn tursoLogConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	queryer, ok := conn.Conn.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+	defer cancel()
+	return queryer.QueryContext(ctx, query, args)
+}
+
+func (conn tursoLogConn) Ping(ctx context.Context) error {
+	ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+	defer cancel()
+	switch pinger := conn.Conn.(type) {
+	case driver.Pinger:
+		return pinger.Ping(ctx)
+	case interface{ PingContext(context.Context) error }:
+		return pinger.PingContext(ctx)
+	}
+	return nil
+}
+
+func (conn tursoLogConn) ResetSession(ctx context.Context) error {
+	if resetter, ok := conn.Conn.(driver.SessionResetter); ok {
+		ctx, cancel := withTursoLogTimeout(ctx, conn.timeout)
+		defer cancel()
+		return resetter.ResetSession(ctx)
+	}
+	return nil
+}
+
+func (conn tursoLogConn) IsValid() bool {
+	if validator, ok := conn.Conn.(driver.Validator); ok {
+		return validator.IsValid()
+	}
+	return true
+}
+
+func (conn tursoLogConn) CheckNamedValue(arg *driver.NamedValue) error {
+	if checker, ok := conn.Conn.(driver.NamedValueChecker); ok {
+		return checker.CheckNamedValue(arg)
+	}
+	return driver.ErrSkip
+}
+
+type tursoLogStmt struct {
+	driver.Stmt
+	timeout time.Duration
+}
+
+func (stmt tursoLogStmt) Exec(args []driver.Value) (driver.Result, error) {
+	return stmt.ExecContext(context.Background(), tursoLogNamedValues(args))
+}
+
+func (stmt tursoLogStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return stmt.QueryContext(context.Background(), tursoLogNamedValues(args))
+}
+
+func (stmt tursoLogStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if execer, ok := stmt.Stmt.(driver.StmtExecContext); ok {
+		ctx, cancel := withTursoLogTimeout(ctx, stmt.timeout)
+		defer cancel()
+		return execer.ExecContext(ctx, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (stmt tursoLogStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	if queryer, ok := stmt.Stmt.(driver.StmtQueryContext); ok {
+		ctx, cancel := withTursoLogTimeout(ctx, stmt.timeout)
+		defer cancel()
+		return queryer.QueryContext(ctx, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (stmt tursoLogStmt) CheckNamedValue(arg *driver.NamedValue) error {
+	if checker, ok := stmt.Stmt.(driver.NamedValueChecker); ok {
+		return checker.CheckNamedValue(arg)
+	}
+	return driver.ErrSkip
+}
+
+func tursoLogNamedValues(args []driver.Value) []driver.NamedValue {
+	named := make([]driver.NamedValue, len(args))
+	for index, arg := range args {
+		named[index] = driver.NamedValue{Ordinal: index + 1, Value: arg}
+	}
+	return named
+}
+
+type tursoLogTx struct {
+	driver.Tx
+	execer  driver.ExecerContext
+	timeout time.Duration
+}
+
+func (tx tursoLogTx) Commit() error {
+	return tx.finish("COMMIT", tx.Tx.Commit)
+}
+
+func (tx tursoLogTx) Rollback() error {
+	return tx.finish("ROLLBACK", tx.Tx.Rollback)
+}
+
+func (tx tursoLogTx) finish(query string, fallback func() error) error {
+	if tx.execer == nil {
+		return fallback()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tx.timeout)
+	defer cancel()
+	_, err := tx.execer.ExecContext(ctx, query, nil)
+	return err
 }
 
 func setMySQLLogTimeouts(config *mysql.Config, specified map[string]bool) {
@@ -90,7 +255,7 @@ func OpenLogTarget(ctx context.Context, dialect Dialect, dsn, token string) (*sq
 		if err != nil {
 			return nil, errors.New("invalid libSQL connection settings")
 		}
-		db = sql.OpenDB(connector)
+		db = sql.OpenDB(tursoLogConnector{connector, tursoLogTimeout})
 	default:
 		return nil, errors.New("unsupported log database driver")
 	}

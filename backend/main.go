@@ -172,27 +172,19 @@ func main() {
 		log.Fatalf("Failed to open database: %v", err)
 	}
 	defer db.Close()
-	leaseAcquireCtx, cancelLeaseAcquire := context.WithTimeout(context.Background(), 15*time.Second)
-	instanceLease, err := appdb.AcquireInstanceLease(leaseAcquireCtx, db)
-	cancelLeaseAcquire()
-	if err != nil {
-		log.Fatalf("Failed to acquire the single-instance database lease: %v", err)
-	}
-	leaseMonitorCtx, cancelLeaseMonitor := context.WithCancel(context.Background())
-	leaseErrors := instanceLease.Monitor(leaseMonitorCtx)
 
 	// Initialize database schema
 	if err := models.InitDB(db); err != nil {
-		fatalWithInstanceLease(instanceLease, cancelLeaseMonitor, db, "Failed to initialize database: %v", err)
+		log.Fatalf("Failed to initialize database: %v", err)
 	}
 	if err := models.ReconcileAdminPassword(db, os.Getenv("ADMIN_PASSWORD")); err != nil {
-		fatalWithInstanceLease(instanceLease, cancelLeaseMonitor, db, "Failed to initialize administrator authentication: %v", err)
+		log.Fatalf("Failed to initialize administrator authentication: %v", err)
 	}
 
 	// Initialize sing-box service
 	kernelPath, err := kernel.Prepare(configDir)
 	if err != nil {
-		fatalWithInstanceLease(instanceLease, cancelLeaseMonitor, db, "Failed to prepare bundled sing-box: %v", err)
+		log.Fatalf("Failed to prepare bundled sing-box: %v", err)
 	}
 	singBoxService := services.NewSingBoxService(configDir, services.WithBinaryPath(kernelPath))
 
@@ -203,7 +195,7 @@ func main() {
 	r := gin.Default()
 	trustedProxies := parseCommaListEnv("TRUSTED_PROXIES")
 	if err := r.SetTrustedProxies(trustedProxies); err != nil {
-		fatalWithInstanceLease(instanceLease, cancelLeaseMonitor, db, "Invalid TRUSTED_PROXIES: %v", err)
+		log.Fatalf("Invalid TRUSTED_PROXIES: %v", err)
 	}
 	r.Use(apiSecurityHeadersMiddleware())
 	r.Use(apiRequestBodyLimitMiddleware(int64(readIntEnv("API_MAX_BODY_BYTES", 1<<20))))
@@ -271,13 +263,13 @@ func main() {
 
 	// Serve frontend static files
 	if err := registerFrontendRoutes(r, "./frontend/dist", version.Version()); err != nil {
-		fatalWithInstanceLease(instanceLease, cancelLeaseMonitor, db, "Failed to register frontend routes: %v", err)
+		log.Fatalf("Failed to register frontend routes: %v", err)
 	}
 
 	// Start sing-box only after the web stack is fully prepared.
 	startSingBoxFromDatabase(db, singBoxService, configDir)
 
-	workCtx, stopWork := context.WithCancel(leaseMonitorCtx)
+	workCtx, stopWork := context.WithCancel(context.Background())
 	schedulerCtx, stopScheduler := context.WithCancel(workCtx)
 	schedulerDone := handler.StartSubscriptionScheduler(schedulerCtx)
 	listenAddress := net.JoinHostPort(bindAddress, configuredPort())
@@ -314,13 +306,6 @@ func main() {
 		}
 	case sig := <-quit:
 		log.Printf("Received signal %s, shutting down gracefully", sig)
-	case leaseErr, ok := <-leaseErrors:
-		stopWork()
-		if !ok {
-			leaseErr = errors.New("database lease monitor stopped unexpectedly")
-		}
-		log.Printf("Lost single-instance database lease, shutting down: %v", leaseErr)
-		exitCode = 1
 	}
 	stopScheduler()
 	stopWork()
@@ -345,13 +330,6 @@ func main() {
 		log.Printf("Failed to flush log storage: %v", err)
 		exitCode = 1
 	}
-	cancelLeaseMonitor()
-	leaseReleaseCtx, cancelLeaseRelease := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := instanceLease.Release(leaseReleaseCtx); err != nil {
-		log.Printf("Failed to release single-instance database lease: %v", err)
-		exitCode = 1
-	}
-	cancelLeaseRelease()
 
 	if exitCode != 0 {
 		db.Close()
@@ -370,27 +348,6 @@ func registerPublicRoutes(routes *gin.RouterGroup, handler *api.Handler, updateC
 		c.JSON(http.StatusOK, gin.H{"version": updateInfo.CurrentVersion, "update": updateInfo})
 	})
 	routes.POST("/login", handler.Login)
-}
-
-func fatalWithInstanceLease(
-	lease *appdb.InstanceLease,
-	cancelMonitor context.CancelFunc,
-	db *sql.DB,
-	format string,
-	args ...interface{},
-) {
-	if cancelMonitor != nil {
-		cancelMonitor()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if lease != nil {
-		_ = lease.Release(ctx)
-	}
-	cancel()
-	if db != nil {
-		_ = db.Close()
-	}
-	log.Fatalf(format, args...)
 }
 
 func configuredBindAddress() string {

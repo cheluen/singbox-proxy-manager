@@ -572,16 +572,10 @@ func ReconcileAdminPassword(db *sql.DB, environmentPassword string) error {
 		return fmt.Errorf("ADMIN_PASSWORD must not exceed %d bytes", BcryptMaxPasswordBytes)
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
 	var settingsID int
 	var storedHash string
 	var environmentFingerprint string
-	if err := tx.QueryRow(`
+	if err := db.QueryRow(`
 		SELECT id, admin_password, admin_password_env_fingerprint
 		FROM settings
 		WHERE singleton_key = 1
@@ -598,14 +592,14 @@ func ReconcileAdminPassword(db *sql.DB, environmentPassword string) error {
 		if !passwordValid {
 			return ErrAdminPasswordRequired
 		}
-		return tx.Commit()
+		return nil
 	}
 
 	if passwordValid && !fingerprintMissing && bcrypt.CompareHashAndPassword(
 		[]byte(environmentFingerprint),
 		[]byte(environmentPassword),
 	) == nil {
-		return tx.Commit()
+		return nil
 	}
 
 	newFingerprint, err := bcrypt.GenerateFromPassword([]byte(environmentPassword), bcrypt.DefaultCost)
@@ -613,17 +607,25 @@ func ReconcileAdminPassword(db *sql.DB, environmentPassword string) error {
 		return fmt.Errorf("hash ADMIN_PASSWORD fingerprint: %w", err)
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	if passwordValid && fingerprintMissing {
-		_, err = tx.Exec(`
+		if _, err := tx.Exec(`
 			UPDATE settings
 			SET admin_password_env_fingerprint = ?, updated_at = CURRENT_TIMESTAMP
 			WHERE id = ?
-		`, string(newFingerprint), settingsID)
-		if err != nil {
+		`, string(newFingerprint), settingsID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 		log.Println("Recorded ADMIN_PASSWORD fingerprint for an existing database password")
-		return tx.Commit()
+		return nil
 	}
 
 	if _, err := tx.Exec(`
