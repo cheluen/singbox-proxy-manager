@@ -315,3 +315,123 @@ func TestAuthIdempotentAndAtomic(t *testing.T) {
 	_, err = restoreDB(t, db, &bundle, nil, true)
 	requireCode(t, err, CodeCorruptedFile)
 }
+
+func TestRestoreGroupNormalizesPreserveInboundPortsWhenPortAllocationDisabled(t *testing.T) {
+	db := testDB(t)
+	execDB(t, db, `UPDATE node_groups SET allocate_port=TRUE,preserve_inbound_ports=TRUE WHERE id=1`)
+	bundle := testBundle(Groups)
+	bundle.Groups = []GroupRecord{
+		{ID: 1, Name: "默认改无端口", AllocatePort: false, PreserveInboundPorts: true, StartPort: 30001, SubscriptionIntervalMinutes: 60},
+		{ID: 2, Name: "无端口组", AllocatePort: false, PreserveInboundPorts: true, StartPort: 32000, SubscriptionIntervalMinutes: 60},
+		{ID: 3, Name: "非法端口组", AllocatePort: false, PreserveInboundPorts: true, StartPort: 80, SubscriptionIntervalMinutes: 60},
+		{ID: 4, Name: "非法订阅组", AllocatePort: true, StartPort: 32001, SubscriptionIntervalMinutes: 60, SubscriptionURL: "ftp://invalid.example/sub"},
+	}
+
+	result, err := restoreDB(t, db, &bundle, []string{Groups}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary.Groups != (Changes{Added: 1, Replaced: 1, Skipped: 2}) {
+		t.Fatalf("分组恢复摘要错误：%+v", result.Summary.Groups)
+	}
+	wantSkipped := []Skipped{
+		{Module: Groups, ID: 3, Name: "非法端口组", Reason: "分组名称、端口、订阅间隔或上游类型无效"},
+		{Module: Groups, ID: 4, Name: "非法订阅组", Reason: "分组订阅地址无效"},
+	}
+	if !slices.Equal(result.Skipped, wantSkipped) {
+		t.Fatalf("跳过原因未映射为中文：got=%+v want=%+v", result.Skipped, wantSkipped)
+	}
+	for _, item := range []struct {
+		id   int
+		name string
+	}{{1, "默认改无端口"}, {2, "无端口组"}} {
+		stored, err := models.LoadGroup(t.Context(), db, item.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.AllocatePort || stored.PreserveInboundPorts {
+			t.Fatalf("分组 %d 未归一 preserve_inbound_ports=false：%+v", item.id, stored)
+		}
+		wantWarning := fmt.Sprintf("分组 %s 未开启分配入站端口，已关闭保留入站端口", item.name)
+		if !slices.Contains(result.Warnings, wantWarning) {
+			t.Fatalf("缺少提示 %q，实际 warnings=%v", wantWarning, result.Warnings)
+		}
+	}
+	if slices.ContainsFunc(result.Warnings, func(w string) bool {
+		return strings.Contains(w, "非法端口组") || strings.Contains(w, "非法订阅组")
+	}) {
+		t.Fatalf("已跳过分组不应产生保留端口警告：%v", result.Warnings)
+	}
+}
+
+func TestRestoreMultiplePoliciesSameGroupOrderingDeduplicationAndPruning(t *testing.T) {
+	db := testDB(t)
+	bundle := testBundle(Groups, Nodes)
+	bundle.Groups = []GroupRecord{
+		{ID: 1, Name: "pool", AllocatePort: false, StartPort: 30001, SubscriptionIntervalMinutes: 60},
+		{ID: 2, Name: "extra", AllocatePort: false, StartPort: 31001, SubscriptionIntervalMinutes: 60},
+	}
+	node := func(id, groupID, sortOrder int, protocol, config string) NodeRecord {
+		return NodeRecord{ID: id, GroupID: groupID, Name: fmt.Sprintf("n-%d", id), Type: protocol, Config: config, SortOrder: sortOrder, Enabled: true}
+	}
+	bundle.Nodes = []NodeRecord{
+		node(40, 1, 1, "direct", "{}"),
+		node(10, 1, 2, "direct", "{}"),
+		node(30, 1, 1, "direct", "{}"),
+		node(20, 1, 0, "direct", "{}"),
+		node(50, 1, 0, "failover", `{"member_ids":[20]}`),
+		node(60, 2, 0, "direct", "{}"),
+		node(101, 2, 1, "failover", `{"member_sources":[{"type":"node","id":40},{"type":"group","id":1},{"type":"node","id":60}]}`),
+		node(102, 2, 2, "urltest", `{"member_sources":[{"type":"group","id":1},{"type":"group","id":999},{"type":"node","id":60},{"type":"node","id":888}]}`),
+		node(103, 2, 3, "loadbalance", `{"member_sources":[{"type":"group","id":999},{"type":"node","id":60}]}`),
+		node(104, 2, 4, "failover", `{"member_sources":[{"type":"node","id":50}]}`),
+	}
+
+	result, err := restoreDB(t, db, &bundle, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary.Nodes != (Changes{Added: 9, Skipped: 1}) {
+		t.Fatalf("节点恢复摘要错误：%+v，skipped=%+v", result.Summary.Nodes, result.Skipped)
+	}
+
+	readPolicy := func(id int) models.PolicyConfig {
+		t.Helper()
+		stored, err := models.LoadProxyNode(t.Context(), db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg models.PolicyConfig
+		if err := json.Unmarshal([]byte(stored.Config), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	p101 := readPolicy(101)
+	if !slices.Equal(p101.MemberIDs, []int{40, 20, 30, 10, 60}) || !slices.Equal(p101.MemberSources, []models.PolicyMemberSource{
+		{Type: models.PolicyMemberSourceNode, ID: 40},
+		{Type: models.PolicyMemberSourceGroup, ID: 1},
+		{Type: models.PolicyMemberSourceNode, ID: 60},
+	}) {
+		t.Fatalf("策略 101 展开或去重错误：%+v", p101)
+	}
+
+	p102 := readPolicy(102)
+	if !slices.Equal(p102.MemberIDs, []int{20, 30, 40, 10, 60}) || !slices.Equal(p102.MemberSources, []models.PolicyMemberSource{
+		{Type: models.PolicyMemberSourceGroup, ID: 1},
+		{Type: models.PolicyMemberSourceNode, ID: 60},
+	}) {
+		t.Fatalf("策略 102 按 sort_order,id 展开或裁剪错误：%+v", p102)
+	}
+
+	p103 := readPolicy(103)
+	if !slices.Equal(p103.MemberIDs, []int{60}) || p103.MemberSources != nil {
+		t.Fatalf("策略 103 失效分组裁剪后应清空 member_sources：%+v", p103)
+	}
+
+	warnings := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(warnings, "策略节点 102 已清理失效的成员引用") || !strings.Contains(warnings, "策略节点 103 已清理失效的成员引用") || strings.Contains(warnings, "策略节点 101 ") {
+		t.Fatalf("策略清理告警不符合预期：%v", result.Warnings)
+	}
+}

@@ -496,11 +496,10 @@ func checkWithSOCKS5(ctx context.Context, proxyAddr string, username string, pas
 }
 
 type ipCheckServiceResult struct {
-	info      *IPInfo
-	err       error
-	latency   time.Duration
-	hasGeo    bool
-	hasIPOnly bool
+	info    *IPInfo
+	err     error
+	latency time.Duration
+	hasGeo  bool
 }
 
 func hasPreferredGeoInfo(info *IPInfo) bool {
@@ -559,7 +558,6 @@ func checkWithServicesRacingLimited(
 			}
 			if err == nil && info != nil && info.IP != "" {
 				res.hasGeo = hasPreferredGeoInfo(info)
-				res.hasIPOnly = !res.hasGeo
 			}
 
 			select {
@@ -600,7 +598,6 @@ func checkWithServicesRacingLimited(
 	for {
 		if completed >= started && started >= len(services) {
 			if ipOnlyCandidate != nil {
-				stopTimer()
 				ipOnlyCandidate.info.Latency = int(ipOnlyCandidate.latency.Milliseconds())
 				return ipOnlyCandidate.info, nil
 			}
@@ -616,7 +613,6 @@ func checkWithServicesRacingLimited(
 		select {
 		case <-ctx.Done():
 			if ipOnlyCandidate != nil {
-				stopTimer()
 				ipOnlyCandidate.info.Latency = int(ipOnlyCandidate.latency.Milliseconds())
 				return ipOnlyCandidate.info, nil
 			}
@@ -629,7 +625,6 @@ func checkWithServicesRacingLimited(
 			return nil, ctx.Err()
 		case <-ipOnlyTimerC:
 			if ipOnlyCandidate != nil {
-				stopTimer()
 				ipOnlyCandidate.info.Latency = int(ipOnlyCandidate.latency.Milliseconds())
 				return ipOnlyCandidate.info, nil
 			}
@@ -645,12 +640,11 @@ func checkWithServicesRacingLimited(
 
 			if res.err == nil && res.info != nil && res.info.IP != "" {
 				if res.hasGeo {
-					stopTimer()
 					res.info.Latency = int(res.latency.Milliseconds())
 					return res.info, nil
 				}
 
-				if res.hasIPOnly && ipOnlyCandidate == nil {
+				if ipOnlyCandidate == nil {
 					candidate := res
 					ipOnlyCandidate = &candidate
 					ipOnlyTimer = time.NewTimer(ipCheckPreferGeoWait)

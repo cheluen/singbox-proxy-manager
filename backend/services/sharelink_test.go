@@ -3,6 +3,8 @@ package services
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -342,5 +344,99 @@ func TestGenerateSOCKS5HOutboundUsesSingBoxSocksType(t *testing.T) {
 	}
 	if out.Extra["version"] != "5" || out.Extra["username"] != "u" || out.Extra["password"] != "p" {
 		t.Fatalf("unexpected socks extra: %+v", out.Extra)
+	}
+}
+
+func TestParseWireGuardLinkPreservesSchemeInFragmentAndAlias(t *testing.T) {
+	link := "wireguard://private-key@engage.cloudflareclient.com:2408?publickey=peer-public-key&ip=172.16.0.2/32#wg://办公室"
+	_, typ, name, err := ParseShareLink(link)
+	if err != nil {
+		t.Fatalf("parse wireguard link with wg:// fragment failed: %v", err)
+	}
+	if typ != "wireguard" || name != "wg://办公室" {
+		t.Fatalf("got type=%q name=%q, want wireguard / wg://办公室", typ, name)
+	}
+
+	aliasLink := "wg://private-key@engage.cloudflareclient.com:2408?publickey=peer-public-key&ip=172.16.0.2/32#正常名称"
+	cfg, typ, name, err := ParseShareLink(aliasLink)
+	if err != nil {
+		t.Fatalf("parse wg:// link failed: %v", err)
+	}
+	if typ != "wireguard" || name != "正常名称" {
+		t.Fatalf("got type=%q name=%q, want wireguard / 正常名称", typ, name)
+	}
+	wgCfg := cfg.(models.WireGuardConfig)
+	if wgCfg.Server != "engage.cloudflareclient.com" || wgCfg.ServerPort != 2408 || wgCfg.PrivateKey != "private-key" || wgCfg.PeerPublicKey != "peer-public-key" {
+		t.Fatalf("unexpected wg:// parsed config: %+v", wgCfg)
+	}
+}
+
+func TestParseWireGuardLinkReusesCommonDialerOptions(t *testing.T) {
+	query := url.Values{
+		"publickey":                {"peer-public-key"},
+		"ip":                       {"172.16.0.2/32"},
+		"interface-name":           {"wg0"},
+		"detour":                   {"upstream-proxy"},
+		"bind_interface":           {"eth0"},
+		"inet4_bind_address":       {"192.0.2.10"},
+		"inet6_bind_address":       {"2001:db8::10"},
+		"protect_path":             {"/tmp/protect.sock"},
+		"routing_mark":             {"0x12"},
+		"reuse_addr":               {"1"},
+		"netns":                    {"ns0"},
+		"connect_timeout":          {"5"},
+		"tcp_fast_open":            {"true"},
+		"tcp_multi_path":           {"yes"},
+		"udp_fragment":             {"0"},
+		"network_strategy":         {"fallback"},
+		"network_type":             {"wifi,cellular"},
+		"fallback_network_type":    {"ethernet"},
+		"fallback_delay":           {"2"},
+		"domain_strategy":          {"prefer_ipv4"},
+		"domain_resolver":          {"local"},
+		"domain_resolver_strategy": {"prefer_ipv6"},
+		"domain_resolver_options":  {`{"server":"stale","disable_cache":true}`},
+	}
+	link := "wireguard://private-key@engage.cloudflareclient.com:2408?" + query.Encode() + "#WG-Dialer"
+	parsed, _, _, err := ParseShareLink(link)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	cfg := parsed.(models.WireGuardConfig)
+	if cfg.InterfaceName != "wg0" || cfg.BindInterface != "eth0" {
+		t.Fatalf("interface/bind mismatch: interface=%q bind=%q", cfg.InterfaceName, cfg.BindInterface)
+	}
+	if cfg.Detour != "upstream-proxy" || cfg.Inet4BindAddress != "192.0.2.10" || cfg.Inet6BindAddress != "2001:db8::10" ||
+		cfg.ProtectPath != "/tmp/protect.sock" || cfg.RoutingMark != "0x12" || !cfg.ReuseAddr || cfg.NetNS != "ns0" ||
+		cfg.ConnectTimeout != "5s" || !cfg.TCPFastOpen || !cfg.TCPMultiPath || cfg.NetworkStrategy != "fallback" ||
+		!reflect.DeepEqual([]string(cfg.NetworkType), []string{"wifi", "cellular"}) ||
+		!reflect.DeepEqual([]string(cfg.FallbackNetworkType), []string{"ethernet"}) ||
+		cfg.FallbackDelay != "2s" || cfg.DomainStrategy != "prefer_ipv4" {
+		t.Fatalf("common dialer options mismatch: %+v", cfg.DialerOptions)
+	}
+	if cfg.UDPFragment == nil || *cfg.UDPFragment {
+		t.Fatalf("expected udp_fragment=false, got %v", cfg.UDPFragment)
+	}
+	if cfg.DomainResolver != "local" || cfg.DomainResolverStrategy != "prefer_ipv6" || cfg.DomainResolverOptions["disable_cache"] != true {
+		t.Fatalf("domain resolver fields mismatch: resolver=%v strategy=%q options=%+v", cfg.DomainResolver, cfg.DomainResolverStrategy, cfg.DomainResolverOptions)
+	}
+
+	// Ensure interface-name alone never leaks into BindInterface for WireGuard.
+	ifaceOnlyLink := "wireguard://private-key@engage.cloudflareclient.com:2408?publickey=peer-public-key&ip=172.16.0.2/32&interface-name=wg1"
+	ifaceOnlyParsed, _, _, err := ParseShareLink(ifaceOnlyLink)
+	if err != nil {
+		t.Fatalf("parse interface-name only failed: %v", err)
+	}
+	ifaceOnlyCfg := ifaceOnlyParsed.(models.WireGuardConfig)
+	if ifaceOnlyCfg.InterfaceName != "wg1" || ifaceOnlyCfg.BindInterface != "" {
+		t.Fatalf("interface-name leaked into BindInterface: interface=%q bind=%q", ifaceOnlyCfg.InterfaceName, ifaceOnlyCfg.BindInterface)
+	}
+
+	// Preserve WireGuard-specific domain resolver error messages.
+	if _, _, _, err := ParseShareLink("wireguard://private-key@engage.cloudflareclient.com:2408?publickey=peer&ip=10.0.0.2/32&domain_resolver=%7B"); err == nil || err.Error() != "invalid wireguard domain resolver JSON" {
+		t.Fatalf("unexpected domain_resolver error: %v", err)
+	}
+	if _, _, _, err := ParseShareLink("wireguard://private-key@engage.cloudflareclient.com:2408?publickey=peer&ip=10.0.0.2/32&domain_resolver_options=%7B"); err == nil || err.Error() != "invalid wireguard domain resolver options JSON" {
+		t.Fatalf("unexpected domain_resolver_options error: %v", err)
 	}
 }

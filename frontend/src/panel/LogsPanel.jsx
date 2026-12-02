@@ -326,7 +326,7 @@ export default function LogsPanel({ ctl }) {
   const [clientIP, setClientIP] = useState('')
   const [events, setEvents] = useState([])
   const [nextCursor, setNextCursor] = useState('')
-  const [eventsMeta, setEventsMeta] = useState({ persisted: false, dropped: 0 })
+  const [droppedEvents, setDroppedEvents] = useState(0)
   const [eventsError, setEventsError] = useState('')
   const [loadMoreError, setLoadMoreError] = useState('')
   const [loadingEvents, setLoadingEvents] = useState(false)
@@ -384,7 +384,7 @@ export default function LogsPanel({ ctl }) {
         const list = Array.isArray(data.items) ? data.items : []
         setEvents((prev) => (append ? [...prev, ...list] : list))
         setNextCursor(data.next_cursor || '')
-        setEventsMeta({ persisted: Boolean(data.persisted), dropped: Number(data.dropped_events) || 0 })
+        setDroppedEvents(Number(data.dropped_events) || 0)
         setEventsError('')
         setLoadMoreError('')
       },
@@ -414,7 +414,7 @@ export default function LogsPanel({ ctl }) {
     const preset = RANGE_PRESETS.find((item) => item.key === rangePreset) || RANGE_PRESETS[1]
     const now = new Date()
     const from = new Date(now.getTime() - preset.ms).toISOString()
-    const params = { from, to: now.toISOString() }
+    const params = { from, to: now.toISOString(), include_buckets: false }
     if (trafficIP.trim()) params.client_ip = trafficIP.trim()
     if (trafficPort.trim()) params.inbound_port = trafficPort.trim()
     if (trafficOutbound) params.outbound_node_id = trafficOutbound
@@ -561,7 +561,7 @@ export default function LogsPanel({ ctl }) {
               data-testid="logs-filter-ip"
             />
             <span className="dusk-top__spacer" />
-            {eventsMeta.dropped > 0 ? <span className="sb-dim mono">{t('log_dropped_count', { count: eventsMeta.dropped })}</span> : null}
+            {droppedEvents > 0 ? <span className="sb-dim mono">{t('log_dropped_count', { count: droppedEvents })}</span> : null}
             <Button size="small" icon={<RefreshCw size={13} />} loading={loadingEvents} onClick={() => void loadEvents({ cursor: '', append: false })} data-testid="logs-refresh">
               {t('refresh')}
             </Button>

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -58,7 +57,7 @@ func validatePolicyMembers(ctx context.Context, tx *sql.Tx, node *models.ProxyNo
 		}
 	}
 	if len(policy.MemberSources) > 0 {
-		policy.MemberIDs = expandPolicyMembers(policy.MemberSources, groups, node.ID)
+		policy.MemberIDs = models.ExpandPolicyMembers(policy.MemberSources, groups, node.ID)
 	}
 	encoded, err := json.Marshal(policy)
 	node.Config = string(encoded)
@@ -83,27 +82,6 @@ func loadPhysicalGroupMembers(ctx context.Context, tx *sql.Tx, groupID, selfID i
 		}
 	}
 	return members, rows.Err()
-}
-
-func expandPolicyMembers(sources []models.PolicyMemberSource, groups map[int][]int, selfID int) []int {
-	members := make([]int, 0)
-	seen := map[int]bool{}
-	appendMember := func(id int) {
-		if id != selfID && !seen[id] {
-			members = append(members, id)
-			seen[id] = true
-		}
-	}
-	for _, source := range sources {
-		if source.Type == models.PolicyMemberSourceNode {
-			appendMember(source.ID)
-		} else {
-			for _, id := range groups[source.ID] {
-				appendMember(id)
-			}
-		}
-	}
-	return members
 }
 
 func reconcilePolicyReferences(ctx context.Context, tx *sql.Tx, nodes []models.ProxyNode) error {
@@ -146,23 +124,17 @@ func reconcilePolicyMembers(ctx context.Context, tx *sql.Tx, nodes []models.Prox
 
 func reconcilePolicyList(nodes []models.ProxyNode, existingGroups map[int]bool, onlyLinked, pruneNested bool, save func(int, string) error) error {
 	types := make(map[int]string, len(nodes))
-	sortOrders := make(map[int]int, len(nodes))
-	groups := make(map[int][]int)
+	candidates := make([]models.PolicyMemberCandidate, 0, len(nodes))
 	for _, node := range nodes {
 		types[node.ID] = node.Type
-		if !models.IsPolicy(node.Type) {
-			sortOrders[node.ID] = node.SortOrder
-			groups[node.GroupID] = append(groups[node.GroupID], node.ID)
-		}
-	}
-	for _, ids := range groups {
-		slices.SortFunc(ids, func(left, right int) int {
-			if order := cmp.Compare(sortOrders[left], sortOrders[right]); order != 0 {
-				return order
-			}
-			return cmp.Compare(left, right)
+		candidates = append(candidates, models.PolicyMemberCandidate{
+			ID:        node.ID,
+			GroupID:   node.GroupID,
+			SortOrder: node.SortOrder,
+			Type:      node.Type,
 		})
 	}
+	groups := models.BuildGroupPhysicalMembers(candidates)
 	for index := range nodes {
 		node := &nodes[index]
 		if !models.IsPolicy(node.Type) {
@@ -201,7 +173,7 @@ func reconcilePolicyList(nodes []models.ProxyNode, existingGroups map[int]bool, 
 				kept = append(kept, source)
 			}
 			if hasGroup {
-				policy.MemberIDs = expandPolicyMembers(kept, groups, node.ID)
+				policy.MemberIDs = models.ExpandPolicyMembers(kept, groups, node.ID)
 				policy.MemberSources = kept
 			} else {
 				policy.MemberSources = nil

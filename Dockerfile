@@ -17,7 +17,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY scripts/ ./scripts/
 COPY backend/ ./backend/
-COPY frontend/ ./frontend/
+COPY frontend/assets_embed.go frontend/assets_stub.go ./frontend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 COPY internal/ ./internal/
 RUN ./scripts/build-release.sh /app/singbox-proxy-manager

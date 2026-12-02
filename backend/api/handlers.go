@@ -231,10 +231,6 @@ func nextAvailableInboundPort(startPort int, usedPorts map[int]struct{}) (int, e
 	return 0, fmt.Errorf("no available inbound port")
 }
 
-func (h *Handler) nextBindableInboundPort(startPort int, usedPorts map[int]struct{}) (int, error) {
-	return h.nextBindablePort(context.Background(), startPort, usedPorts)
-}
-
 func (h *Handler) nextBindablePort(ctx context.Context, startPort int, usedPorts map[int]struct{}) (int, error) {
 	if err := validateInboundPort(startPort); err != nil {
 		return 0, err
@@ -481,18 +477,9 @@ func (h *Handler) GetNodes(c *gin.Context) {
 
 // GetNode returns a single proxy node
 func (h *Handler) GetNode(c *gin.Context) {
-	id, ok := parseNodeID(c, false)
-	if !ok {
-		return
+	if id, ok := parseNodeID(c, false); ok {
+		h.respondNode(c, id, http.StatusOK)
 	}
-
-	node, err := models.LoadProxyNode(c.Request.Context(), h.db, id)
-	if err != nil {
-		writeNodeReadError(c, err)
-		return
-	}
-
-	c.JSON(http.StatusOK, h.singBoxService.WithPolicyStatus(node))
 }
 
 // CreateNode creates a new proxy node
@@ -700,7 +687,7 @@ func (h *Handler) BatchImportNodes(c *gin.Context) {
 			continue
 		}
 
-		inboundPort, err := h.batchPort(group, &allocator)
+		inboundPort, err := h.batchPort(validationCtx, group, &allocator)
 		if err != nil {
 			result["success"] = false
 			result["error"] = err.Error()
@@ -741,7 +728,7 @@ func (h *Handler) BatchImportNodes(c *gin.Context) {
 
 	// Reassign ports and order after isolation so rejected candidates leave no
 	// artificial gaps. A final grouped validation covers the exact persisted set.
-	portValidCandidates, assignmentsChanged := h.assignBatchImportCandidates(existingNodes, validCandidates, group, true)
+	portValidCandidates, assignmentsChanged := h.assignBatchImportCandidates(validationCtx, existingNodes, validCandidates, group, true)
 	if assignmentsChanged {
 		var finalRejected map[*batchImportCandidate]error
 		validCandidates, finalRejected = h.selectValidBatchCandidates(validationCtx, existingNodes, portValidCandidates, runtimeSettings)
@@ -773,7 +760,7 @@ func (h *Handler) BatchImportNodes(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "database error"})
 			return
 		}
-		validCandidates, _ = h.assignBatchImportCandidates(currentNodes, validCandidates, group, false)
+		validCandidates, _ = h.assignBatchImportCandidates(validationCtx, currentNodes, validCandidates, group, false)
 	}
 
 	accepted := make(map[*batchImportCandidate]struct{}, len(validCandidates))
@@ -880,23 +867,23 @@ func (allocator *batchImportAllocator) assign(node *models.ProxyNode, port int) 
 	return changed
 }
 
-func (h *Handler) batchPort(group models.NodeGroup, allocator *batchImportAllocator) (int, error) {
+func (h *Handler) batchPort(ctx context.Context, group models.NodeGroup, allocator *batchImportAllocator) (int, error) {
 	if !group.AllocatePort {
 		return 0, nil
 	}
-	port, err := h.nextBindableInboundPort(allocator.startPort, allocator.usedPorts)
+	port, err := h.nextBindablePort(ctx, allocator.startPort, allocator.usedPorts)
 	if err == nil {
 		allocator.startPort = port + 1
 	}
 	return port, err
 }
 
-func (h *Handler) assignBatchImportCandidates(existingNodes []models.ProxyNode, candidates []*batchImportCandidate, group models.NodeGroup, assignIDs bool) ([]*batchImportCandidate, bool) {
+func (h *Handler) assignBatchImportCandidates(ctx context.Context, existingNodes []models.ProxyNode, candidates []*batchImportCandidate, group models.NodeGroup, assignIDs bool) ([]*batchImportCandidate, bool) {
 	allocator := newBatchImportAllocator(existingNodes, group, assignIDs)
 	accepted := make([]*batchImportCandidate, 0, len(candidates))
 	changed := false
 	for _, candidate := range candidates {
-		port, err := h.batchPort(group, &allocator)
+		port, err := h.batchPort(ctx, group, &allocator)
 		if err != nil {
 			candidate.result["success"] = false
 			candidate.result["error"] = err.Error()
@@ -1608,20 +1595,36 @@ func (h *Handler) ReorderNodes(c *gin.Context) {
 	_, mutationErr := h.nodeMutations.execute(c.Request.Context(), nodeMutationOperation{
 		ApplyRuntime: true,
 		Mutate: func(ctx context.Context, tx *sql.Tx) error {
-			currentNodes, err := models.LoadProxyNodes(ctx, tx)
-			if err != nil {
-				return err
-			}
-			currentIDs := map[int]int{}
 			if req.GroupID != nil {
 				if _, err := requestGroup(ctx, tx, req.GroupID); err != nil {
 					return err
 				}
 			}
-			for _, node := range currentNodes {
-				if req.GroupID == nil || node.GroupID == *req.GroupID {
-					currentIDs[node.ID] = node.GroupID
+			query := "SELECT id, group_id FROM proxy_nodes"
+			var args []any
+			if req.GroupID != nil {
+				query += " WHERE group_id = ?"
+				args = append(args, *req.GroupID)
+			}
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return err
+			}
+			currentIDs := map[int]int{}
+			for rows.Next() {
+				var id, groupID int
+				if err := rows.Scan(&id, &groupID); err != nil {
+					rows.Close()
+					return err
 				}
+				currentIDs[id] = groupID
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			if err := rows.Close(); err != nil {
+				return err
 			}
 			if len(req.Nodes) != len(currentIDs) {
 				return invalidNodeRequest(errors.New("reorder request must contain every node exactly once"))

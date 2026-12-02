@@ -44,7 +44,56 @@ type liveFeatures struct {
 	observer   *Observability
 }
 
+var allocateLoopbackPort = defaultAllocateLoopbackPort
+
+func defaultAllocateLoopbackPort(occupied map[int]bool) (int, error) {
+	for {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		candidate := listener.Addr().(*net.TCPAddr).Port
+		_ = listener.Close()
+		if !occupied[candidate] {
+			occupied[candidate] = true
+			return candidate, nil
+		}
+	}
+}
+
+func allocateValidationPort(occupied map[int]bool, next *int) (int, error) {
+	for range 65535 {
+		candidate := *next
+		*next++
+		if *next > 65535 {
+			*next = 1
+		}
+		if !occupied[candidate] {
+			occupied[candidate] = true
+			return candidate, nil
+		}
+	}
+	return 0, fmt.Errorf("no unused loopback port available")
+}
+
 func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
+	w, err := newRuntimeWiring(nodes, settings)
+	if err != nil {
+		return nil, err
+	}
+	w.initRuntimeMetadata(nodes)
+	return w, nil
+}
+
+func newValidationWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
+	return buildWiring(nodes, settings, false)
+}
+
+func newRuntimeWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
+	return buildWiring(nodes, settings, true)
+}
+
+func buildWiring(nodes []models.ProxyNode, settings models.Settings, runtime bool) (*runtimeWiring, error) {
 	w := &runtimeWiring{nodes: make(map[int]models.ProxyNode, len(nodes)), policies: map[int]*models.PolicyConfig{}, settings: settings}
 	managerPort, _ := strconv.Atoi(os.Getenv("PORT"))
 	if managerPort == 0 {
@@ -52,22 +101,9 @@ func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiri
 	}
 	w.manager = managerPort
 	occupied := map[int]bool{managerPort: true}
-	secretSet := map[string]bool{}
-	addSecrets := func(values []string) {
-		for _, value := range values {
-			if value != "" {
-				secretSet[value] = true
-			}
-		}
-	}
-	addSecrets(appendIPCheckConfigCredentials(nil, settings.GlobalUpstreamConfig))
-	for _, group := range settings.GroupUpstreams {
-		addSecrets(appendIPCheckConfigCredentials(nil, group.Config))
-	}
 	for _, node := range nodes {
 		w.nodes[node.ID] = node
 		occupied[node.InboundPort] = true
-		addSecrets(appendIPCheckConfigCredentials([]string{node.Password}, node.Config, node.UpstreamConfig))
 		if node.Enabled && models.IsPolicy(node.Type) {
 			parsed, err := node.ParseConfig()
 			if err != nil {
@@ -76,9 +112,78 @@ func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiri
 			w.policies[node.ID] = parsed.(*models.PolicyConfig)
 		}
 	}
+	ports := []*int{&w.controller}
+	if len(w.policies) > 0 {
+		ports = append(ports, &w.scheduler, &w.dispatch)
+	}
+	if !runtime {
+		nextPort := 20000
+		for _, port := range ports {
+			candidate, err := allocateValidationPort(occupied, &nextPort)
+			if err != nil {
+				return nil, err
+			}
+			*port = candidate
+		}
+		w.controllerSecret = "validation-controller-secret"
+		w.policySecret = "validation-policy-secret"
+		w.memberSecret = "validation-member-secret"
+		return w, nil
+	}
+	if len(w.policies) > 0 {
+		w.managerHosts = map[string]bool{}
+		if name, err := os.Hostname(); err == nil {
+			w.managerHosts[normalizedTarget(name)] = true
+		}
+		addresses, err := net.InterfaceAddrs()
+		if err != nil {
+			return nil, fmt.Errorf("list local policy control addresses: %w", err)
+		}
+		for _, address := range addresses {
+			if prefix, ok := address.(*net.IPNet); ok {
+				w.managerHosts[prefix.IP.String()] = true
+			}
+		}
+	}
+	for _, port := range ports {
+		candidate, err := allocateLoopbackPort(occupied)
+		if err != nil {
+			return nil, err
+		}
+		*port = candidate
+	}
+	var secrets [96]byte
+	if _, err := rand.Read(secrets[:]); err != nil {
+		return nil, err
+	}
+	w.controllerSecret = hex.EncodeToString(secrets[:32])
+	w.policySecret = hex.EncodeToString(secrets[32:64])
+	w.memberSecret = hex.EncodeToString(secrets[64:])
+	return w, nil
+}
+
+func (w *runtimeWiring) initRuntimeMetadata(nodes []models.ProxyNode) {
+	if w == nil {
+		return
+	}
+	secretSet := map[string]bool{}
+	addSecrets := func(values []string) {
+		for _, value := range values {
+			if value != "" {
+				secretSet[value] = true
+			}
+		}
+	}
+	addSecrets(appendIPCheckConfigCredentials(nil, w.settings.GlobalUpstreamConfig))
+	for _, group := range w.settings.GroupUpstreams {
+		addSecrets(appendIPCheckConfigCredentials(nil, group.Config))
+	}
+	for _, node := range nodes {
+		addSecrets(appendIPCheckConfigCredentials([]string{node.Password}, node.Config, node.UpstreamConfig))
+	}
 	w.upstreams = make(map[int]connectionUpstream, len(w.nodes))
 	for nodeID, node := range w.nodes {
-		source, upstream := settings.EffectiveUpstream(node)
+		source, upstream := w.settings.EffectiveUpstream(node)
 		var display connectionUpstream
 		switch source {
 		case models.UpstreamModeGlobal, models.UpstreamModeGroup, models.UpstreamModeCustom:
@@ -96,45 +201,6 @@ func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiri
 		}
 		w.upstreams[nodeID] = display
 	}
-	ports := []*int{&w.controller}
-	if len(w.policies) > 0 {
-		ports = append(ports, &w.scheduler, &w.dispatch)
-		w.managerHosts = map[string]bool{}
-		if name, err := os.Hostname(); err == nil {
-			w.managerHosts[normalizedTarget(name)] = true
-		}
-		addresses, err := net.InterfaceAddrs()
-		if err != nil {
-			return nil, fmt.Errorf("list local policy control addresses: %w", err)
-		}
-		for _, address := range addresses {
-			if prefix, ok := address.(*net.IPNet); ok {
-				w.managerHosts[prefix.IP.String()] = true
-			}
-		}
-	}
-	for _, port := range ports {
-		for {
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				return nil, err
-			}
-			candidate := listener.Addr().(*net.TCPAddr).Port
-			_ = listener.Close()
-			if !occupied[candidate] {
-				occupied[candidate] = true
-				*port = candidate
-				break
-			}
-		}
-	}
-	var secrets [96]byte
-	if _, err := rand.Read(secrets[:]); err != nil {
-		return nil, err
-	}
-	w.controllerSecret = hex.EncodeToString(secrets[:32])
-	w.policySecret = hex.EncodeToString(secrets[32:64])
-	w.memberSecret = hex.EncodeToString(secrets[64:])
 	addSecrets([]string{w.policySecret, w.memberSecret, w.controllerSecret})
 	secretList := make([]string, 0, len(secretSet))
 	for secret := range secretSet {
@@ -146,7 +212,6 @@ func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiri
 		replacements = append(replacements, secret, "[redacted]")
 	}
 	w.redactSecrets = strings.NewReplacer(replacements...)
-	return w, nil
 }
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }

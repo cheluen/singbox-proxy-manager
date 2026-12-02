@@ -75,7 +75,6 @@ export function useNodeManager({ t, notify, confirm, onPasswordChanged }) {
   const persistedColumnWidthsRef = useRef({})
   const columnWidthInFlightRef = useRef(false)
   const columnWidthQueuedRef = useRef(null)
-  const columnWidthWaitersRef = useRef([])
   const [resources] = useState(createLatestRequestCoordinator)
 
   const invalidateRuntime = useCallback(() => {
@@ -240,13 +239,11 @@ export function useNodeManager({ t, notify, confirm, onPasswordChanged }) {
   const flushColumnWidths = useCallback(async () => {
     if (columnWidthInFlightRef.current) return
     columnWidthInFlightRef.current = true
-    let lastOk = true
     try {
       while (columnWidthQueuedRef.current !== null) {
         const target = columnWidthQueuedRef.current
         columnWidthQueuedRef.current = null
         if (columnWidthsEqual(target, persistedColumnWidthsRef.current)) {
-          lastOk = true
           continue
         }
         try {
@@ -255,13 +252,11 @@ export function useNodeManager({ t, notify, confirm, onPasswordChanged }) {
             ? normalizeColumnWidths(response.data.node_list_column_widths)
             : target
           persistedColumnWidthsRef.current = confirmed
-          lastOk = true
           if (columnWidthQueuedRef.current === null) {
             columnWidthsRef.current = confirmed
             setSettings((prev) => (prev ? { ...prev, node_list_column_widths: confirmed } : { node_list_column_widths: confirmed }))
           }
         } catch (error) {
-          lastOk = false
           if (columnWidthQueuedRef.current === null) {
             const fallback = persistedColumnWidthsRef.current
             columnWidthsRef.current = fallback
@@ -272,8 +267,6 @@ export function useNodeManager({ t, notify, confirm, onPasswordChanged }) {
       }
     } finally {
       columnWidthInFlightRef.current = false
-      const waiters = columnWidthWaitersRef.current.splice(0)
-      for (const resolve of waiters) resolve(lastOk)
     }
   }, [notify, t])
 
@@ -285,16 +278,13 @@ export function useNodeManager({ t, notify, confirm, onPasswordChanged }) {
       columnWidthsEqual(sanitized, columnWidthsRef.current) &&
       columnWidthsEqual(sanitized, persistedColumnWidthsRef.current)
     ) {
-      return Promise.resolve(true)
+      return
     }
     columnWidthsRef.current = sanitized
     columnWidthQueuedRef.current = sanitized
     resources.invalidate('settings')
     setSettings((prev) => (prev ? { ...prev, node_list_column_widths: sanitized } : { node_list_column_widths: sanitized }))
-    return new Promise((resolve) => {
-      columnWidthWaitersRef.current.push(resolve)
-      void flushColumnWidths()
-    })
+    void flushColumnWidths()
   }, [flushColumnWidths, resources])
 
   const loadRuntime = useCallback(() => {

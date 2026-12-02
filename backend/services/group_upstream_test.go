@@ -221,3 +221,95 @@ func TestConnectionUpstreamSource(t *testing.T) {
 		}
 	}
 }
+
+func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
+	origAllocate := allocateLoopbackPort
+	listenCalls := 0
+	allocateLoopbackPort = func(occupied map[int]bool) (int, error) {
+		listenCalls++
+		return origAllocate(occupied)
+	}
+	t.Cleanup(func() { allocateLoopbackPort = origAllocate })
+
+	const secret = "validation-only-upstream-secret"
+	nodes := []models.ProxyNode{
+		{ID: 1, Name: "member", Type: "direct", Enabled: true, InboundPort: 20000, Config: `{}`},
+		{ID: 2, Name: "policy", Type: "failover", Enabled: true, InboundPort: 20001, Config: `{"member_ids":[1]}`},
+	}
+	settings := models.Settings{
+		GlobalUpstreamEnabled: true,
+		GlobalUpstreamType:    "http",
+		GlobalUpstreamConfig:  fmt.Sprintf(`{"server":"192.0.2.2","server_port":8080,"password":%q}`, secret),
+	}
+
+	w, err := newValidationWiring(nodes, settings)
+	if err != nil {
+		t.Fatalf("newValidationWiring failed: %v", err)
+	}
+	if listenCalls != 0 {
+		t.Fatalf("validation wiring called loopback listener %d times", listenCalls)
+	}
+	if w.upstreams != nil || w.redactSecrets != nil || w.managerHosts != nil {
+		t.Fatalf("validation wiring unexpectedly initialized runtime metadata: upstreams=%v redact=%v hosts=%v", w.upstreams != nil, w.redactSecrets != nil, w.managerHosts != nil)
+	}
+	usedPorts := map[int]bool{w.manager: true, 20000: true, 20001: true}
+	for _, port := range []int{w.controller, w.scheduler, w.dispatch} {
+		if port <= 0 || usedPorts[port] {
+			t.Fatalf("placeholder port %d collided or was invalid", port)
+		}
+		usedPorts[port] = true
+	}
+
+	parsedNodes, _, err := prepareEnabledNodes(nodes, w)
+	if err != nil {
+		t.Fatalf("prepareEnabledNodes failed: %v", err)
+	}
+	if len(parsedNodes) != 2 || parsedNodes[1].Config != w.policies[2] {
+		t.Fatalf("prepareEnabledNodes did not reuse pre-parsed policy config from wiring")
+	}
+
+	service := NewSingBoxService(t.TempDir())
+	if _, err := service.BuildGlobalConfigContext(t.Context(), nodes, settings); err != nil {
+		t.Fatalf("BuildGlobalConfigContext failed: %v", err)
+	}
+	if listenCalls != 0 {
+		t.Fatalf("BuildGlobalConfigContext triggered %d real loopback listeners", listenCalls)
+	}
+
+	// Ensure buildConfigWithGroup still redacts upstream credentials without w.redactSecrets.
+	badSettings := models.Settings{
+		GlobalUpstreamEnabled: true,
+		GlobalUpstreamType:    "http",
+		GlobalUpstreamConfig:  fmt.Sprintf(`{"server":"192.0.2.2","server_port":8080,"username":%q,"detour":%q}`, secret, secret),
+	}
+	_, err = service.buildConfigWithGroup(t.Context(), nodes[:1], badSettings, w, 0)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("buildConfigWithGroup failed to redact upstream secret: %v", err)
+	}
+}
+
+func TestRuntimeApplierPrepareInitializesRuntimeWiringAndHash(t *testing.T) {
+	t.Setenv("SINGBOX_BINARY", writeScriptedSingBox(t))
+	service := NewSingBoxService(t.TempDir())
+	applier := NewRuntimeApplier(service)
+
+	const secret = "runtime-applier-fixture-secret"
+	nodes := []models.ProxyNode{
+		{ID: 1, Name: "member", Type: "http", Enabled: true, InboundPort: 31001, Username: "node-user", Password: "node-password", Config: fmt.Sprintf(`{"server":"192.0.2.5","server_port":8080,"password":%q}`, secret)},
+		{ID: 2, Name: "policy", Type: "failover", Enabled: true, InboundPort: 31002, Config: `{"member_ids":[1]}`},
+	}
+
+	plan, err := applier.PrepareContext(t.Context(), nodes, models.Settings{})
+	if err != nil {
+		t.Fatalf("PrepareContext failed: %v", err)
+	}
+	if plan.wiring == nil || plan.wiring.upstreams == nil || plan.wiring.redactSecrets == nil || plan.wiring.managerHosts == nil {
+		t.Fatalf("runtime plan wiring missing runtime metadata: %+v", plan.wiring)
+	}
+	if plan.hash == "" || plan.hash != plan.wiring.hash {
+		t.Fatalf("plan hash mismatch: plan=%q wiring=%q", plan.hash, plan.wiring.hash)
+	}
+	if got := plan.wiring.redactSecrets.Replace(secret + " node-password " + plan.wiring.controllerSecret); got != "[redacted] [redacted] [redacted]" {
+		t.Fatalf("runtime wiring redactSecrets incomplete: %q", got)
+	}
+}

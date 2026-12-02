@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -137,20 +136,8 @@ func (input groupInput) apply(group *models.NodeGroup, service *services.SingBox
 	if input.Minutes != nil {
 		group.SubscriptionIntervalMinutes = *input.Minutes
 	}
-	if group.Name == "" || validateCharacterLimit("name", group.Name, 255) != nil {
-		return invalidNodeRequest(errors.New("invalid group name"))
-	}
-	if err := validateStartPort(group.StartPort); err != nil {
+	if err := models.ValidateGroupFields(group.Name, group.StartPort, group.SubscriptionIntervalMinutes, group.SubscriptionURL); err != nil {
 		return invalidNodeRequest(err)
-	}
-	if group.SubscriptionIntervalMinutes < 1 || group.SubscriptionIntervalMinutes > 525600 {
-		return invalidNodeRequest(errors.New("subscription interval must be between 1 and 525600 minutes"))
-	}
-	if group.SubscriptionURL != "" {
-		target, err := url.Parse(group.SubscriptionURL)
-		if err != nil || len(group.SubscriptionURL) > 4096 || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") {
-			return invalidNodeRequest(errors.New("invalid subscription URL"))
-		}
 	}
 	if group.SubscriptionAutoUpdate && group.SubscriptionURL == "" {
 		return invalidNodeRequest(errors.New("subscription URL required for automatic updates"))
@@ -499,11 +486,11 @@ func (h *Handler) ReorderGroups(c *gin.Context) {
 	h.nodeWriteMu.Lock()
 	defer h.nodeWriteMu.Unlock()
 	_, err := h.nodeMutations.execute(c.Request.Context(), nodeMutationOperation{Mutate: func(ctx context.Context, tx *sql.Tx) error {
-		groups, err := models.LoadGroups(ctx, tx)
-		if err != nil {
+		var total int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM node_groups").Scan(&total); err != nil {
 			return err
 		}
-		if len(groups) != len(req.IDs) {
+		if total != len(req.IDs) {
 			return invalidNodeRequest(errors.New("all group ids are required"))
 		}
 		for order, id := range req.IDs {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -435,5 +436,34 @@ proxies:
 	}
 	if cfg.Detour != "warp-selector" {
 		t.Fatalf("unexpected detour: %+v", cfg)
+	}
+}
+
+func TestExpandBatchImportSources_ClashPayloadPlaintextAndBase64(t *testing.T) {
+	yaml := `payload:
+  - name: "Payload-SS"
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+`
+	encoded := base64.StdEncoding.EncodeToString([]byte(yaml))
+
+	plainItems, plainFailures, plainErr := ExpandBatchImportSourcesWithType(context.Background(), []string{yaml}, BatchImportSourceAuto)
+	if plainErr != nil || len(plainFailures) != 0 || len(plainItems) != 1 {
+		t.Fatalf("plaintext payload import failed: items=%+v failures=%+v err=%v", plainItems, plainFailures, plainErr)
+	}
+
+	b64Items, b64Failures, b64Err := ExpandBatchImportSourcesWithType(context.Background(), []string{encoded}, BatchImportSourceAuto)
+	if b64Err != nil || len(b64Failures) != 0 || len(b64Items) != 1 {
+		t.Fatalf("base64 payload import failed: items=%+v failures=%+v err=%v", b64Items, b64Failures, b64Err)
+	}
+
+	if !reflect.DeepEqual(plainItems, b64Items) {
+		t.Fatalf("plaintext and base64 payload items differ: plain=%+v b64=%+v", plainItems, b64Items)
+	}
+	if plainItems[0].Type != "ss" || plainItems[0].Name != "Payload-SS" {
+		t.Fatalf("unexpected imported item: %+v", plainItems[0])
 	}
 }

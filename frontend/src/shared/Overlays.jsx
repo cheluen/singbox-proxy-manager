@@ -22,8 +22,8 @@ export function Overlays({ ctl }) {
     if (!locked) ctl.close()
   }
   // 被编辑的节点与分组始终取最新数据；目标在别处被删除时自动关闭弹窗。
-  const node = overlay?.node?.id ? (ctl.allNodes || ctl.nodes).find((item) => item.id === overlay.node.id) : overlay?.node
-  const group = overlay?.group?.id ? (ctl.groups || []).find((item) => item.id === overlay.group.id) : overlay?.group
+  const node = overlay?.node?.id ? ctl.allNodes.find((item) => item.id === overlay.node.id) : overlay?.node
+  const group = overlay?.group?.id ? ctl.groups.find((item) => item.id === overlay.group.id) : overlay?.group
   const orphaned = (Boolean(overlay?.node?.id) && !node) || (Boolean(overlay?.group?.id) && !group)
   const closeOverlay = ctl.close
   useEffect(() => {

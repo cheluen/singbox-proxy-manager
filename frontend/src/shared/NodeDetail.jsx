@@ -92,8 +92,8 @@ function PolicyMembersSection({ node, ctl, act, busy = false }) {
   const linkedGroupIds = Array.isArray(cfg.member_sources)
     ? cfg.member_sources.filter((entry) => entry?.type === 'group' && Number(entry.id) > 0).map((entry) => Number(entry.id))
     : []
-  const nodeMap = new Map((ctl.allNodes || ctl.nodes || []).map((item) => [item.id, item]))
-  const groupMap = ctl.groupById || new Map((ctl.groups || []).map((item) => [item.id, item]))
+  const nodeMap = new Map(ctl.allNodes.map((item) => [item.id, item]))
+  const groupMap = ctl.groupById
   const healthMap = new Map((node.policy_member_health || []).map((item) => [item.node_id, item]))
   const warnings = Array.isArray(node.policy_warnings) ? node.policy_warnings : []
   return (

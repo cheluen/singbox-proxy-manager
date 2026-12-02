@@ -120,7 +120,10 @@ func (o *Observability) Traffic(ctx context.Context, f LogFilter) (TrafficReport
 	defer store.users.Done()
 	report.Persisted = true
 	paths := map[trafficPath]totals{}
-	minutes := map[int64]totals{}
+	var minutes map[int64]totals
+	if !f.OmitBuckets {
+		minutes = map[int64]totals{}
+	}
 	addPath := func(path trafficPath, up, down int64) {
 		p := paths[path]
 		p.add(up, down)
@@ -135,8 +138,12 @@ func (o *Observability) Traffic(ctx context.Context, f LogFilter) (TrafficReport
 	where, args := f.where(true)
 	const dimensions = "client_ip,inbound_port,inbound_node_name,route_id,outbound_node_id,outbound_node_name,policy_member_name"
 	const sums = ",SUM(upload_bytes),SUM(download_bytes) FROM traffic_buckets"
-	query := "SELECT 0,0," + dimensions + sums + where + " GROUP BY " + dimensions +
-		" UNION ALL SELECT 1,bucket_ts,'',0,'','',0,'',''" + sums + where + " GROUP BY bucket_ts"
+	query := "SELECT 0,0," + dimensions + sums + where + " GROUP BY " + dimensions
+	queryArgs := args
+	if !f.OmitBuckets {
+		query += " UNION ALL SELECT 1,bucket_ts,'',0,'','',0,'',''" + sums + where + " GROUP BY bucket_ts"
+		queryArgs = append(args, args...)
+	}
 	store.batchMu.RLock()
 	o.mu.Lock()
 	if o.store != store {
@@ -147,11 +154,13 @@ func (o *Observability) Traffic(ctx context.Context, f LogFilter) (TrafficReport
 	for key, val := range o.pending.buckets {
 		if f.matchesTraffic(key) {
 			addPath(key.trafficPath, val.Upload, val.Download)
-			addMinute(key.Minute, val.Upload, val.Download)
+			if !f.OmitBuckets {
+				addMinute(key.Minute, val.Upload, val.Download)
+			}
 		}
 	}
 	o.mu.Unlock()
-	rows, err := store.db.QueryContext(ctx, query, append(args, args...)...)
+	rows, err := store.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		store.batchMu.RUnlock()
 		return report, errors.New("traffic database query failed")
@@ -168,7 +177,7 @@ func (o *Observability) Traffic(ctx context.Context, f LogFilter) (TrafficReport
 		}
 		if kind == 0 {
 			addPath(path, up, down)
-		} else {
+		} else if !f.OmitBuckets {
 			addMinute(minute, up, down)
 		}
 	}
@@ -178,10 +187,12 @@ func (o *Observability) Traffic(ctx context.Context, f LogFilter) (TrafficReport
 	for path, value := range paths {
 		report.Items = append(report.Items, trafficRow{path, value})
 	}
-	for minute, value := range minutes {
-		report.Buckets = append(report.Buckets, trafficMinute{time.Unix(minute, 0).UTC(), value})
-	}
 	sort.Slice(report.Items, func(i, j int) bool { return report.Items[i].Total > report.Items[j].Total })
-	sort.Slice(report.Buckets, func(i, j int) bool { return report.Buckets[i].TS.Before(report.Buckets[j].TS) })
+	if !f.OmitBuckets {
+		for minute, value := range minutes {
+			report.Buckets = append(report.Buckets, trafficMinute{time.Unix(minute, 0).UTC(), value})
+		}
+		sort.Slice(report.Buckets, func(i, j int) bool { return report.Buckets[i].TS.Before(report.Buckets[j].TS) })
+	}
 	return report, nil
 }

@@ -369,13 +369,10 @@ func (s *SingBoxService) runIsolatedIPCheckAttempt(
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	defer cancelAttempt()
 	checkDone := make(chan checkResult, 1)
-	checkerStarted := make(chan struct{})
 	go func() {
-		close(checkerStarted)
 		info, checkErr := checker(attemptCtx, fmt.Sprintf("127.0.0.1:%d", port), username, password)
 		checkDone <- checkResult{info: info, err: checkErr}
 	}()
-	<-checkerStarted
 
 	select {
 	case processErr = <-processDone:

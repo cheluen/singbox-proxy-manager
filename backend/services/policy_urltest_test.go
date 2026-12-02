@@ -578,10 +578,6 @@ func TestPolicyIdleWindow(testContext *testing.T) {
 			testContext.Fatalf("空闲阈值错误：interval=%d，%s", testCase.interval, got)
 		}
 	}
-	dispatch.idlePauseAfter = 25 * time.Millisecond
-	if dispatch.idleWindow(3600) != 25*time.Millisecond {
-		testContext.Fatal("内部空闲阈值覆写未生效")
-	}
 }
 
 func TestPolicyIdlePauseAndTrafficWake(testContext *testing.T) {
@@ -606,9 +602,9 @@ func TestPolicyIdlePauseAndTrafficWake(testContext *testing.T) {
 				return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", target)
 			})
 			dispatch.mu.Lock()
-			dispatch.idlePauseAfter = 50 * time.Millisecond
 			state := dispatch.policies[policyTestID]
-			state.lastUsed = time.Now().Add(-time.Second)
+			idleWindow := dispatch.idleWindow(dispatch.wiring.policies[policyTestID].Interval)
+			state.lastUsed = time.Now().Add(-idleWindow - time.Second)
 			state.due = time.Now().Add(-time.Millisecond)
 			dispatch.mu.Unlock()
 			dispatch.probeDue(policyTestID, time.Now())
@@ -637,7 +633,7 @@ func TestPolicyIdlePauseAndTrafficWake(testContext *testing.T) {
 			if !awake || time.Since(started) >= time.Second {
 				testContext.Fatal("新流量未解除暂停、更新使用状态或被刷新探测阻塞")
 			}
-			now := time.Now().Add(time.Second)
+			now := time.Now().Add(idleWindow + time.Second)
 			dispatch.mu.Lock()
 			state.due = now.Add(-time.Millisecond)
 			dispatch.mu.Unlock()
@@ -659,7 +655,7 @@ func TestPolicyIdlePauseAndTrafficWake(testContext *testing.T) {
 				defer dispatch.mu.Unlock()
 				return state.activeConns == 0
 			})
-			now = time.Now().Add(time.Second)
+			now = time.Now().Add(idleWindow + time.Second)
 			dispatch.mu.Lock()
 			state.due = now.Add(-time.Millisecond)
 			dispatch.mu.Unlock()

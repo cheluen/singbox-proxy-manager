@@ -1173,8 +1173,7 @@ func decodeBase64Subscription(input string) (string, bool, error) {
 		if out == "" {
 			continue
 		}
-		lower := strings.ToLower(out)
-		if strings.Contains(lower, "://") || strings.Contains(lower, "proxies:") || strings.Contains(lower, "proxy-groups:") || strings.Contains(lower, "proxy-providers:") {
+		if strings.Contains(out, "://") || looksLikeClashYAML(out) {
 			return out, true, nil
 		}
 	}

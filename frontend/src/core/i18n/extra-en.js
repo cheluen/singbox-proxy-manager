@@ -280,7 +280,6 @@ export default {
   policy_warn_no_healthy: 'No healthy enabled members',
   policy_warn_disabled_skipped: 'Disabled members are skipped',
   policy_warn_inactive: 'Policy is inactive',
-  policy_warn_no_members: 'No available member nodes',
 
   // Policy outbound nodes
   policy_failover_hint: 'Failover selects the first healthy member in priority order and switches immediately on connect failure.',

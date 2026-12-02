@@ -56,7 +56,7 @@ export function ImportDialogBody({ ctl, onDone, onBusyChange }) {
             <ul className="sb-error-list">
               {result.errors.map((item, index) => (
                 <li key={index}>
-                  <code className="mono">{item.source || item.link || `#${index + 1}`}</code>
+                  <code className="mono">{item.source || `#${index + 1}`}</code>
                   <span>{item.error || t('server_error')}</span>
                 </li>
               ))}

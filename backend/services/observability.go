@@ -495,8 +495,12 @@ func (o *Observability) flushStore(parent context.Context, store *logStore, rota
 		o.mu.Unlock()
 		return
 	}
+	var size int64
+	var measured bool
 	if rotate {
-		if err := store.rotate(ctx, cfg); err != nil {
+		var err error
+		size, measured, err = store.rotate(ctx, cfg)
+		if err != nil {
 			o.mu.Lock()
 			if o.store == store {
 				o.rotateError = "log retention cleanup failed"
@@ -505,15 +509,19 @@ func (o *Observability) flushStore(parent context.Context, store *logStore, rota
 			return
 		}
 	}
-	if rotate || store.path != "" {
-		size, err := store.size(ctx)
+	if !measured && (rotate || store.path != "") {
+		measuredSize, err := store.size(ctx)
 		if err == nil {
-			o.mu.Lock()
-			if o.store == store {
-				o.sizeBytes = size
-			}
-			o.mu.Unlock()
+			size = measuredSize
+			measured = true
 		}
+	}
+	if measured {
+		o.mu.Lock()
+		if o.store == store {
+			o.sizeBytes = size
+		}
+		o.mu.Unlock()
 	}
 	o.mu.Lock()
 	if o.store == store && len(batch.events)+len(batch.buckets) > 0 {

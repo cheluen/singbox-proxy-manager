@@ -598,12 +598,9 @@ func normalizeDurationString(raw string, numericUnit time.Duration) string {
 	return raw
 }
 
-func applyURLDialerOptions(options *models.DialerOptions, values url.Values) error {
-	if options == nil {
-		return nil
-	}
+func applyCommonURLDialerOptions(options *models.DialerOptions, values url.Values) {
 	options.Detour = firstQueryValue(values, "detour", "dialer-proxy", "dialer_proxy")
-	options.BindInterface = firstQueryValue(values, "bind_interface", "bind-interface", "interface-name", "interface_name")
+	options.BindInterface = firstQueryValue(values, "bind_interface", "bind-interface")
 	options.Inet4BindAddress = firstQueryValue(values, "inet4_bind_address", "inet4-bind-address")
 	options.Inet6BindAddress = firstQueryValue(values, "inet6_bind_address", "inet6-bind-address")
 	options.ProtectPath = firstQueryValue(values, "protect_path", "protect-path")
@@ -613,19 +610,43 @@ func applyURLDialerOptions(options *models.DialerOptions, values url.Values) err
 	options.ConnectTimeout = normalizeDurationString(firstQueryValue(values, "connect_timeout", "connect-timeout"), time.Second)
 	options.TCPFastOpen = queryBoolValue(values, "tcp_fast_open", "tcp-fast-open", "tfo")
 	options.TCPMultiPath = queryBoolValue(values, "tcp_multi_path", "tcp-multi-path", "mptcp")
+	options.NetworkStrategy = firstQueryValue(values, "network_strategy", "network-strategy")
+	options.NetworkType = models.ListableString(normalizeLooseStringList(firstQueryValue(values, "network_type", "network-type")))
+	options.FallbackNetworkType = models.ListableString(normalizeLooseStringList(firstQueryValue(values, "fallback_network_type", "fallback-network-type")))
+	options.FallbackDelay = normalizeDurationString(firstQueryValue(values, "fallback_delay", "fallback-delay"), time.Second)
+	options.DomainStrategy = firstQueryValue(values, "domain_strategy", "domain-strategy", "ip-version", "ip_version")
+}
+
+func parseURLDomainResolver(values url.Values, errMessage string) (any, bool, error) {
+	resolver := firstQueryValue(values, "domain_resolver", "domain-resolver")
+	if resolver == "" {
+		return nil, false, nil
+	}
+	if strings.HasPrefix(strings.TrimSpace(resolver), "{") {
+		var parsedResolver any
+		if err := json.Unmarshal([]byte(resolver), &parsedResolver); err != nil {
+			return nil, false, errors.New(errMessage)
+		}
+		return parsedResolver, true, nil
+	}
+	return resolver, true, nil
+}
+
+func applyURLDialerOptions(options *models.DialerOptions, values url.Values) error {
+	if options == nil {
+		return nil
+	}
+	applyCommonURLDialerOptions(options, values)
+	if options.BindInterface == "" {
+		options.BindInterface = firstQueryValue(values, "interface-name", "interface_name")
+	}
 	if udpFragment, present := queryBool(values, "udp_fragment", "udp-fragment"); present {
 		options.UDPFragment = &udpFragment
 	}
-	if resolver := firstQueryValue(values, "domain_resolver", "domain-resolver"); resolver != "" {
-		if strings.HasPrefix(strings.TrimSpace(resolver), "{") {
-			var parsedResolver any
-			if err := json.Unmarshal([]byte(resolver), &parsedResolver); err != nil {
-				return errors.New("invalid domain resolver JSON")
-			}
-			options.DomainResolver = parsedResolver
-		} else {
-			options.DomainResolver = resolver
-		}
+	if resolver, present, err := parseURLDomainResolver(values, "invalid domain resolver JSON"); err != nil {
+		return err
+	} else if present {
+		options.DomainResolver = resolver
 	}
 	if rawResolver := firstQueryValue(values, "domain_resolver_options", "domain-resolver-options"); rawResolver != "" {
 		var resolver any
@@ -634,11 +655,6 @@ func applyURLDialerOptions(options *models.DialerOptions, values url.Values) err
 		}
 		options.DomainResolver = resolver
 	}
-	options.NetworkStrategy = firstQueryValue(values, "network_strategy", "network-strategy")
-	options.NetworkType = models.ListableString(normalizeLooseStringList(firstQueryValue(values, "network_type", "network-type")))
-	options.FallbackNetworkType = models.ListableString(normalizeLooseStringList(firstQueryValue(values, "fallback_network_type", "fallback-network-type")))
-	options.FallbackDelay = normalizeDurationString(firstQueryValue(values, "fallback_delay", "fallback-delay"), time.Second)
-	options.DomainStrategy = firstQueryValue(values, "domain_strategy", "domain-strategy", "ip-version", "ip_version")
 	return nil
 }
 
@@ -1931,17 +1947,25 @@ func parseVMESSURLLink(link string) (interface{}, string, string, error) {
 	return config, "vmess", parsed.Name, nil
 }
 
-func parseNativeOptionsQuery(values url.Values, key string) (models.NativeOptions, bool, error) {
+func parseJSONObjectQuery(values url.Values, key string, label string) (map[string]interface{}, bool, error) {
 	raw := strings.TrimSpace(values.Get(key))
 	if raw == "" {
 		return nil, false, nil
 	}
 	var options map[string]interface{}
 	if err := json.Unmarshal([]byte(raw), &options); err != nil {
-		return nil, true, fmt.Errorf("invalid %s JSON", key)
+		return nil, true, fmt.Errorf("invalid %s JSON", label)
 	}
 	if options == nil {
-		return nil, true, fmt.Errorf("invalid %s: expected object", key)
+		return nil, true, fmt.Errorf("invalid %s: expected object", label)
+	}
+	return options, true, nil
+}
+
+func parseNativeOptionsQuery(values url.Values, key string) (models.NativeOptions, bool, error) {
+	options, present, err := parseJSONObjectQuery(values, key, key)
+	if err != nil || !present {
+		return nil, present, err
 	}
 	if key == "tls_options" {
 		if err := validateGeneratorTLSOptionSchema(options); err != nil {
@@ -1968,18 +1992,7 @@ func parseV2RayNativeTransportQuery(values url.Values, currentType string) (mode
 }
 
 func parseMultiplexQuery(values url.Values) (map[string]interface{}, bool, error) {
-	raw := strings.TrimSpace(values.Get("multiplex"))
-	if raw == "" {
-		return nil, false, nil
-	}
-	var options map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &options); err != nil {
-		return nil, true, errors.New("invalid multiplex options JSON")
-	}
-	if options == nil {
-		return nil, true, fmt.Errorf("invalid multiplex options: expected object")
-	}
-	return options, true, nil
+	return parseJSONObjectQuery(values, "multiplex", "multiplex options")
 }
 
 // parseTrojanLink parses Trojan share links
@@ -2531,8 +2544,7 @@ func parseHTTPProxyLink(link string) (interface{}, string, string, error) {
 }
 
 func parseWireGuardLink(link string) (interface{}, string, string, error) {
-	normalizedLink := strings.Replace(link, "wg://", "wireguard://", 1)
-	parsed, err := parseShareURL(normalizedLink)
+	parsed, err := parseShareURL(link)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("invalid wireguard link: %v", err)
 	}
@@ -2563,35 +2575,7 @@ func parseWireGuardLink(link string) (interface{}, string, string, error) {
 		return nil, "", "", fmt.Errorf("missing private key")
 	}
 
-	var domainResolverValue any
-	if rawResolver := firstQueryValue(query, "domain_resolver", "domain-resolver"); rawResolver != "" {
-		domainResolverValue = rawResolver
-		if strings.HasPrefix(strings.TrimSpace(rawResolver), "{") {
-			if err := json.Unmarshal([]byte(rawResolver), &domainResolverValue); err != nil {
-				return nil, "", "", errors.New("invalid wireguard domain resolver JSON")
-			}
-		}
-	}
 	cfg := models.WireGuardConfig{
-		DialerOptions: models.DialerOptions{
-			Detour:              firstQueryValue(query, "detour", "dialer-proxy", "dialer_proxy"),
-			DomainResolver:      domainResolverValue,
-			ConnectTimeout:      normalizeDurationString(firstQueryValue(query, "connect_timeout", "connect-timeout"), time.Second),
-			RoutingMark:         parseWireGuardRoutingMark(firstQueryValue(query, "routing_mark", "routing-mark")),
-			BindInterface:       firstQueryValue(query, "bind_interface", "bind-interface"),
-			Inet4BindAddress:    firstQueryValue(query, "inet4_bind_address", "inet4-bind-address"),
-			Inet6BindAddress:    firstQueryValue(query, "inet6_bind_address", "inet6-bind-address"),
-			ProtectPath:         firstQueryValue(query, "protect_path", "protect-path"),
-			ReuseAddr:           queryBoolValue(query, "reuse_addr", "reuse-addr"),
-			NetNS:               firstQueryValue(query, "netns", "net-ns"),
-			TCPFastOpen:         queryBoolValue(query, "tcp_fast_open", "tcp-fast-open", "tfo"),
-			TCPMultiPath:        queryBoolValue(query, "tcp_multi_path", "tcp-multi-path", "mptcp"),
-			NetworkStrategy:     firstQueryValue(query, "network_strategy", "network-strategy"),
-			NetworkType:         models.ListableString(normalizeLooseStringList(firstQueryValue(query, "network_type", "network-type"))),
-			FallbackNetworkType: models.ListableString(normalizeLooseStringList(firstQueryValue(query, "fallback_network_type", "fallback-network-type"))),
-			FallbackDelay:       normalizeDurationString(firstQueryValue(query, "fallback_delay", "fallback-delay"), time.Second),
-			DomainStrategy:      firstQueryValue(query, "domain_strategy", "domain-strategy", "ip-version", "ip_version"),
-		},
 		Server:        parsed.Hostname(),
 		ServerPort:    port,
 		LocalAddress:  collectWireGuardAddressesFromQuery(query),
@@ -2601,6 +2585,12 @@ func parseWireGuardLink(link string) (interface{}, string, string, error) {
 		AllowedIPs:    parseWireGuardList(firstQueryValue(query, "allowedips", "allowed-ips", "allowed_ips")),
 		InterfaceName: firstQueryValue(query, "interface_name", "interface-name", "name"),
 		Network:       firstQueryValue(query, "network"),
+	}
+	applyCommonURLDialerOptions(&cfg.DialerOptions, query)
+	if resolver, present, err := parseURLDomainResolver(query, "invalid wireguard domain resolver JSON"); err != nil {
+		return nil, "", "", err
+	} else if present {
+		cfg.DomainResolver = resolver
 	}
 
 	if len(cfg.LocalAddress) == 0 {

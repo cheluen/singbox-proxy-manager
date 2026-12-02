@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -66,11 +65,12 @@ func Plan(ctx context.Context, tx *sql.Tx, bundle *Bundle, modules []string, ack
 			}
 			seen[group.ID] = true
 			local := plan.localGroups[group.ID]
-			missing, disabled, err := prepareGroup(&group, local, bundle.Keys)
+			missing, disabled, warnings, err := prepareGroup(&group, local, bundle.Keys)
 			if err != nil {
 				plan.Result.skip(Groups, group.ID, group.Name, err)
 				continue
 			}
+			plan.Result.Warnings = append(plan.Result.Warnings, warnings...)
 			if err := checkFiles(group.UpstreamType, group.UpstreamConfig); err != nil {
 				disabled = disabled || group.UpstreamEnabled
 				group.UpstreamEnabled = false
@@ -175,13 +175,13 @@ func restoreUpstream(protocol string, config *string, oldProtocol, oldConfig str
 	return missing, nil
 }
 
-func prepareGroup(group *GroupRecord, local GroupRecord, keys bool) ([]string, bool, error) {
-	if group.ID < 1 || strings.TrimSpace(group.Name) == "" || utf8.RuneCountInString(group.Name) > 255 || group.StartPort < 1024 || group.StartPort > 65535 || group.SubscriptionIntervalMinutes < 1 || group.SubscriptionIntervalMinutes > 525600 || group.UpstreamEnabled && group.UpstreamType == "" {
-		return nil, false, errors.New("分组名称、端口、订阅间隔或上游类型无效")
+func prepareGroup(group *GroupRecord, local GroupRecord, keys bool) ([]string, bool, []string, error) {
+	if group.ID < 1 || group.UpstreamEnabled && group.UpstreamType == "" {
+		return nil, false, nil, errors.New("分组 ID 或上游类型无效")
 	}
 	missing, err := restoreUpstream(group.UpstreamType, &group.UpstreamConfig, local.UpstreamType, local.UpstreamConfig, keys, "upstream_config")
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	disabled := len(missing) > 0 && group.UpstreamEnabled
 	if disabled {
@@ -196,15 +196,21 @@ func prepareGroup(group *GroupRecord, local GroupRecord, keys bool) ([]string, b
 			}
 		}
 	}
-	if group.SubscriptionURL != "" {
-		target, err := url.Parse(group.SubscriptionURL)
-		if err != nil || len(group.SubscriptionURL) > 4096 || target.Hostname() == "" || (target.Scheme != "https" && target.Scheme != "http") {
-			return nil, false, errors.New("分组订阅地址无效")
+	if err := models.ValidateGroupFields(group.Name, group.StartPort, group.SubscriptionIntervalMinutes, group.SubscriptionURL); err != nil {
+		if errors.Is(err, models.ErrInvalidGroupSubscriptionURL) {
+			return nil, false, nil, errors.New("分组订阅地址无效")
 		}
-	} else if group.SubscriptionAutoUpdate {
+		return nil, false, nil, errors.New("分组名称、端口、订阅间隔或上游类型无效")
+	}
+	if group.SubscriptionURL == "" && group.SubscriptionAutoUpdate {
 		group.SubscriptionAutoUpdate = false
 	}
-	return missing, disabled, nil
+	var warnings []string
+	if !group.AllocatePort && group.PreserveInboundPorts {
+		group.PreserveInboundPorts = false
+		warnings = append(warnings, fmt.Sprintf("分组 %s 未开启分配入站端口，已关闭保留入站端口", group.Name))
+	}
+	return missing, disabled, warnings, nil
 }
 
 func (plan *RestorePlan) prepareSettings(ctx context.Context, tx *sql.Tx, bundle *Bundle) error {

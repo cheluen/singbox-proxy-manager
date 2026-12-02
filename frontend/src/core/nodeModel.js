@@ -1,3 +1,5 @@
+import { isPolicyType } from './protocolSchema.js'
+
 const PORT_FILTER_TOKEN_PATTERN = /^(\d+)(?:\s*-\s*(\d+))?$/
 
 export const parseCountryName = (location) => {
@@ -68,10 +70,7 @@ export const stableConfigSignature = (rawConfig) => {
   }
 }
 
-export const isPolicyNode = (node) => {
-  const type = String(node?.type || '').toLowerCase()
-  return type === 'failover' || type === 'loadbalance' || type === 'urltest'
-}
+export const isPolicyNode = (node) => isPolicyType(node?.type)
 
 export const isNodeExportable = (node) => {
   const type = String(node?.type || '').toLowerCase()

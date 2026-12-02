@@ -932,8 +932,6 @@ jobs:
         run: |
           set -euo pipefail
           docker image inspect --format 'Alpine release image: {{.Size}} bytes' sbpm-release-license-test:ci
-          gzip_bytes=$(docker save sbpm-release-license-test:ci | gzip -c | wc -c)
-          echo "Alpine release image (docker save + gzip): $gzip_bytes bytes"
           sha256sum LICENSE THIRD_PARTY_NOTICES.md USER_AGREEMENT.md licenses/SING-BOX-GPL-3.0.txt |
             docker run --rm -i --entrypoint sh sbpm-release-license-test:ci -ec '
               cd /app

@@ -67,7 +67,7 @@ export function CommandPalette({ open, onClose, ctl, session, onJump }) {
     const needle = query.trim().toLowerCase()
     const matchedCommands = needle ? commands.filter((command) => command.label.toLowerCase().includes(needle)) : commands
     const matchedNodes = needle
-      ? (ctl.allNodes || ctl.nodes).filter((node) => matchesSearch(node, needle)).slice(0, MAX_NODE_RESULTS).map((node) => {
+      ? ctl.allNodes.filter((node) => matchesSearch(node, needle)).slice(0, MAX_NODE_RESULTS).map((node) => {
           const groupName = ctl.groupById?.get(node.group_id)?.name
           const portText = node.inbound_port ? `:${node.inbound_port}` : t('group_no_port_badge')
           return {

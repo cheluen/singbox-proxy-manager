@@ -1,8 +1,6 @@
 import { isPolicyType } from './protocolSchema.js'
 export { localizedProxyTypes, isPolicyType } from './protocolSchema.js'
 
-const isPolicyTypeName = (type) => isPolicyType(type)
-
 // 清洗策略成员来源（支持单个实体节点与整组自动同步），去重并保留顺序。
 export function normalizePolicyMemberSources(sources, fallbackMemberIds = []) {
   const normalized = []
@@ -25,7 +23,7 @@ export function normalizePolicyMemberSources(sources, fallbackMemberIds = []) {
 // 将分组内物理节点按组内排序 (sort_order ASC, id ASC) 排列（排除策略节点与自身）。
 export function groupPhysicalNodesInOrder(allNodes, groupId, excludeNodeId = null) {
   return (Array.isArray(allNodes) ? allNodes : [])
-    .filter((item) => item && item.group_id === groupId && !isPolicyTypeName(item.type) && item.id !== excludeNodeId)
+    .filter((item) => item && item.group_id === groupId && !isPolicyType(item.type) && item.id !== excludeNodeId)
     .sort((left, right) => (Number(left.sort_order ?? 0) - Number(right.sort_order ?? 0)) || (left.id - right.id))
 }
 

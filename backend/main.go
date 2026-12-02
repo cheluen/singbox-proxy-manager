@@ -353,7 +353,7 @@ func registerNodeIPCheckRoute(routes *gin.RouterGroup, handler *api.Handler) {
 func registerPublicRoutes(routes *gin.RouterGroup, handler *api.Handler, updateChecker *version.UpdateChecker) {
 	routes.GET("/health", handler.GetHealth)
 	routes.GET("/version", func(c *gin.Context) {
-		updateInfo, _ := updateChecker.Check(c.Request.Context())
+		updateInfo := updateChecker.Check(c.Request.Context())
 		c.JSON(http.StatusOK, gin.H{"version": updateInfo.CurrentVersion, "update": updateInfo})
 	})
 	routes.POST("/login", handler.Login)

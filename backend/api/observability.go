@@ -149,5 +149,12 @@ func logFilter(c *gin.Context) (services.LogFilter, error) {
 		}
 		f.Cursor = cursor
 	}
+	if value := c.Query("include_buckets"); value != "" {
+		includeBuckets, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return f, errors.New("invalid include_buckets")
+		}
+		f.OmitBuckets = !includeBuckets
+	}
 	return f, nil
 }

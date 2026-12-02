@@ -404,7 +404,7 @@ func (s *logStore) reclaim(ctx context.Context) error {
 	return nil
 }
 
-func (s *logStore) rotate(ctx context.Context, cfg LogSettings) error {
+func (s *logStore) rotate(ctx context.Context, cfg LogSettings) (int64, bool, error) {
 	deleted := false
 	if cfg.Days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -cfg.Days)
@@ -415,34 +415,38 @@ func (s *logStore) rotate(ctx context.Context, cfg LogSettings) error {
 			}
 			result, err := s.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+column+"<?", stamp)
 			if err != nil {
-				return err
+				return 0, false, err
 			}
 			count, err := result.RowsAffected()
 			if err != nil {
-				return err
+				return 0, false, err
 			}
 			deleted = deleted || count > 0
 		}
 	}
 	if deleted || s.path != "" {
 		if err := s.reclaim(ctx); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
 	if cfg.MaxMB == 0 {
-		return nil
+		return 0, false, nil
 	}
+	limit := int64(cfg.MaxMB) << 20
 	for {
 		size, err := s.size(ctx)
-		if err != nil || size <= int64(cfg.MaxMB)<<20 {
-			return err
+		if err != nil {
+			return 0, false, err
+		}
+		if size <= limit {
+			return size, true, nil
 		}
 		var e, b sql.NullInt64
 		if err = s.db.QueryRowContext(ctx, "SELECT (SELECT MIN(ts) FROM log_events),(SELECT MIN(bucket_ts) FROM traffic_buckets)").Scan(&e, &b); err != nil {
-			return err
+			return 0, false, err
 		}
 		if !e.Valid && !b.Valid {
-			return nil
+			return 0, false, nil
 		}
 		var query string
 		if e.Valid && (!b.Valid || e.Int64/1000 <= b.Int64) {
@@ -451,10 +455,10 @@ func (s *logStore) rotate(ctx context.Context, cfg LogSettings) error {
 			query = "DELETE FROM traffic_buckets WHERE (bucket_ts,path_key) IN (SELECT bucket_ts,path_key FROM (SELECT bucket_ts,path_key FROM traffic_buckets ORDER BY bucket_ts,path_key LIMIT 256) AS oldest)"
 		}
 		if _, err = s.db.ExecContext(ctx, query); err != nil {
-			return err
+			return 0, false, err
 		}
 		if err = s.reclaim(ctx); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
 }
@@ -464,6 +468,7 @@ type LogFilter struct {
 	From, To                 time.Time
 	Cursor                   int64
 	Limit, Port, Outbound    int
+	OmitBuckets              bool
 }
 
 func (f LogFilter) where(traffic bool) (string, []any) {

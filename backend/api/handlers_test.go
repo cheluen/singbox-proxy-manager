@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -875,11 +876,56 @@ func TestNextBindableInboundPortExhaustion(t *testing.T) {
 		t.Skipf("cannot reserve final port: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	if port, err := handler.nextBindableInboundPort(65535, nil); err == nil || port != 0 {
+	if port, err := handler.nextBindablePort(context.Background(), 65535, nil); err == nil || port != 0 {
 		t.Fatalf("occupied final port was allocated: port=%d err=%v", port, err)
 	}
-	if port, err := handler.nextBindableInboundPort(65535, map[int]struct{}{65535: {}}); err == nil || port != 0 {
+	if port, err := handler.nextBindablePort(context.Background(), 65535, map[int]struct{}{65535: {}}); err == nil || port != 0 {
 		t.Fatalf("used final port was allocated: port=%d err=%v", port, err)
+	}
+}
+
+func TestNextBindablePortAndBatchPortRespectCanceledContext(t *testing.T) {
+	t.Setenv("PORT", "1")
+	handler := NewHandler(nil, nil)
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	occupiedPort := listener.Addr().(*net.TCPAddr).Port
+
+	probed := false
+	baseCtx := context.WithValue(context.Background(), ownedPortKey{}, func() map[int]bool {
+		probed = true
+		return nil
+	})
+	ctx, cancel := context.WithCancel(baseCtx)
+	cancel()
+
+	usedPorts := map[int]struct{}{}
+	if port, err := handler.nextBindablePort(ctx, occupiedPort, usedPorts); !errors.Is(err, context.Canceled) || port != 0 {
+		t.Fatalf("expected context.Canceled without probing, got port=%d err=%v", port, err)
+	}
+	if probed || len(usedPorts) != 0 {
+		t.Fatalf("canceled nextBindablePort still probed port: probed=%t usedPorts=%v", probed, usedPorts)
+	}
+
+	allocator := batchImportAllocator{startPort: occupiedPort, usedPorts: usedPorts}
+	group := models.NodeGroup{ID: 1, AllocatePort: true, StartPort: occupiedPort}
+	if port, err := handler.batchPort(ctx, group, &allocator); !errors.Is(err, context.Canceled) || port != 0 {
+		t.Fatalf("expected batchPort context.Canceled, got port=%d err=%v", port, err)
+	}
+	if probed || allocator.startPort != occupiedPort || len(allocator.usedPorts) != 0 {
+		t.Fatalf("canceled batchPort mutated allocator or probed port: probed=%t allocator=%+v", probed, allocator)
+	}
+
+	candidate := &batchImportCandidate{node: models.ProxyNode{Name: "canceled"}, result: map[string]interface{}{}}
+	accepted, changed := handler.assignBatchImportCandidates(ctx, nil, []*batchImportCandidate{candidate}, group, true)
+	if len(accepted) != 0 || !changed || candidate.result["success"] != false || !strings.Contains(fmt.Sprint(candidate.result["error"]), context.Canceled.Error()) {
+		t.Fatalf("canceled assignBatchImportCandidates unexpected result: accepted=%d changed=%t result=%+v", len(accepted), changed, candidate.result)
+	}
+	if probed {
+		t.Fatal("canceled assignBatchImportCandidates probed port")
 	}
 }
 

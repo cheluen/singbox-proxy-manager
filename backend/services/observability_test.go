@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,7 +130,11 @@ func TestObservabilityRingFilteringAndSQLiteSwitch(t *testing.T) {
 	o.store.batchMu.Lock()
 	err = o.store.write(t.Context(), large, map[trafficKey]totals{{Minute: old.Truncate(time.Minute).Unix()}: {Upload: 5}})
 	if err == nil {
-		err = o.store.rotate(t.Context(), input.LogSettings)
+		var measured bool
+		_, measured, err = o.store.rotate(t.Context(), input.LogSettings)
+		if err == nil && !measured {
+			t.Fatal("expected SQLite rotation with MaxMB > 0 to measure final size")
+		}
 	}
 	size, sizeErr := o.store.size(t.Context())
 	var expired int
@@ -687,5 +693,163 @@ func TestObservabilityRemoteDatabase(t *testing.T) {
 	report, err := o.Traffic(t.Context(), LogFilter{Query: unique})
 	if err != nil || report.Total != 30 {
 		t.Fatalf("remote upsert %+v, %v", report, err)
+	}
+}
+
+func TestTrafficOmitBuckets(t *testing.T) {
+	o := newTestObserver(t)
+	if err := o.Save(t.Context(), LogSettingsInput{LogSettings: LogSettings{Enabled: true, StoreMode: "local_sqlite"}}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Truncate(time.Minute)
+	routeA := ConnectionRoute{ClientIP: "192.0.2.10", InboundPort: 30001, InboundName: "in-a", OutboundID: 1, OutboundName: "out-a"}
+	routeB := ConnectionRoute{ClientIP: "192.0.2.11", InboundPort: 30002, InboundName: "in-b", OutboundID: 2, OutboundName: "out-b"}
+	o.collect(base, []routeDelta{{route: routeA, up: 10, down: 20}})
+	o.flush(false)
+	o.collect(base.Add(time.Minute), []routeDelta{{route: routeB, up: 5, down: 15}})
+
+	full, err := o.Traffic(t.Context(), LogFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Upload != 15 || full.Download != 35 || full.Total != 50 || len(full.Items) != 2 || len(full.Buckets) != 2 {
+		t.Fatalf("unexpected default traffic report: %+v", full)
+	}
+
+	omitted, err := o.Traffic(t.Context(), LogFilter{OmitBuckets: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if omitted.Buckets == nil || len(omitted.Buckets) != 0 {
+		t.Fatalf("expected non-nil empty Buckets when OmitBuckets=true, got %#v", omitted.Buckets)
+	}
+	if omitted.totals != full.totals || !reflect.DeepEqual(omitted.Items, full.Items) {
+		t.Fatalf("OmitBuckets altered totals or items: omitted=%+v full=%+v", omitted, full)
+	}
+}
+
+type countingSizeConnector struct {
+	drv         driver.Driver
+	dsn         string
+	sizeQueries *atomic.Int32
+}
+
+func (c countingSizeConnector) Connect(context.Context) (driver.Conn, error) {
+	inner, err := c.drv.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return countingSizeConn{inner: inner, sizeQueries: c.sizeQueries}, nil
+}
+
+func (c countingSizeConnector) Driver() driver.Driver { return c.drv }
+
+type countingSizeConn struct {
+	inner       driver.Conn
+	sizeQueries *atomic.Int32
+}
+
+func (c countingSizeConn) Prepare(query string) (driver.Stmt, error) {
+	return c.inner.Prepare(query)
+}
+
+func (c countingSizeConn) Close() error { return c.inner.Close() }
+
+func (c countingSizeConn) Begin() (driver.Tx, error) { return c.inner.Begin() }
+
+func (c countingSizeConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if tx, ok := c.inner.(driver.ConnBeginTx); ok {
+		return tx.BeginTx(ctx, opts)
+	}
+	return c.inner.Begin()
+}
+
+func (c countingSizeConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if execer, ok := c.inner.(driver.ExecerContext); ok {
+		return execer.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c countingSizeConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "COALESCE(SUM(LENGTH(message)+200),0)") {
+		c.sizeQueries.Add(1)
+	}
+	if queryer, ok := c.inner.(driver.QueryerContext); ok {
+		return queryer.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c countingSizeConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if preparer, ok := c.inner.(driver.ConnPrepareContext); ok {
+		return preparer.PrepareContext(ctx, query)
+	}
+	return c.inner.Prepare(query)
+}
+
+func (c countingSizeConn) Ping(ctx context.Context) error {
+	if pinger, ok := c.inner.(driver.Pinger); ok {
+		return pinger.Ping(ctx)
+	}
+	return nil
+}
+
+func TestFlushStoreRotateSkipsDuplicateSizeQuery(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "proxy.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv := rawDB.Driver()
+	_ = rawDB.Close()
+
+	var sizeQueries atomic.Int32
+	db := sql.OpenDB(countingSizeConnector{drv: drv, dsn: dbPath, sizeQueries: &sizeQueries})
+	db.SetMaxOpenConns(1)
+	if err := models.InitDB(db); err != nil {
+		t.Fatal(err)
+	}
+	o := NewObservability(db, NewSingBoxService(dir))
+	if err := o.Restore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := o.Close(); err != nil {
+			t.Error(err)
+		}
+		db.Close()
+	})
+
+	cfg := LogSettingsInput{LogSettings: LogSettings{Enabled: true, MinLevel: "INFO", StoreMode: "primary", MaxMB: 1}}
+	if err := o.Save(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if o.store.path != "" {
+		t.Fatalf("expected empty store.path for primary mode, got %q", o.store.path)
+	}
+	fmt.Fprintln(o.Writer("panel"), "size measurement check")
+	sizeQueries.Store(0)
+	o.flush(true)
+	if got := sizeQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 size query when MaxMB > 0 and rotate=true, got %d", got)
+	}
+	if sizeBytes := o.Settings()["status"].(map[string]any)["size_bytes"].(int64); sizeBytes <= 0 {
+		t.Fatalf("expected positive size_bytes from rotate measurement, got %d", sizeBytes)
+	}
+
+	cfg.MaxMB = 0
+	if err := o.Save(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(o.Writer("panel"), "size measurement check with MaxMB=0")
+	sizeQueries.Store(0)
+	o.flush(true)
+	if got := sizeQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 size query when MaxMB == 0 and rotate=true, got %d", got)
+	}
+	if sizeBytes := o.Settings()["status"].(map[string]any)["size_bytes"].(int64); sizeBytes <= 0 {
+		t.Fatalf("expected positive size_bytes when MaxMB == 0, got %d", sizeBytes)
 	}
 }

@@ -196,6 +196,7 @@ const PROTOCOLS = {
 }
 
 export const POLICY_NODE_TYPES = new Set(['failover', 'loadbalance', 'urltest'])
+export const UPSTREAM_PROTOCOL_TYPES = new Set(Object.keys(PROTOCOLS).filter((type) => !POLICY_NODE_TYPES.has(type)))
 export const isPolicyType = (type) => POLICY_NODE_TYPES.has(String(type || '').toLowerCase())
 export const localizedProxyTypes = (t, { includePolicy = true } = {}) =>
   Object.entries(PROTOCOLS)

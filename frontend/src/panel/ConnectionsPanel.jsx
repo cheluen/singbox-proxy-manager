@@ -209,13 +209,7 @@ export default function ConnectionsPanel({ token }) {
       const count = Number(route.active_count) || 0
 
       if (!clientMap.has(ip)) {
-        clientMap.set(ip, clientTotals.get(ip) || {
-          ip,
-          mixedCount: 0,
-          httpsCount: 0,
-          countryCode: route.client_country_code || '',
-          isPrivate: Boolean(route.client_is_private),
-        })
+        clientMap.set(ip, clientTotals.get(ip))
       }
 
       if (!inboundMap.has(port)) {

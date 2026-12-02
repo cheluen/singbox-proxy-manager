@@ -31,17 +31,16 @@ type UpdateInfo struct {
 }
 
 type UpdateChecker struct {
-	owner     string
-	repo      string
-	client    *http.Client
-	ttl       time.Duration
-	timeout   time.Duration
-	disabled  bool
-	now       func() time.Time
-	mu        sync.Mutex
-	cached    UpdateInfo
-	cachedAt  time.Time
-	cachedErr error
+	owner    string
+	repo     string
+	client   *http.Client
+	ttl      time.Duration
+	timeout  time.Duration
+	disabled bool
+	now      func() time.Time
+	mu       sync.Mutex
+	cached   UpdateInfo
+	cachedAt time.Time
 }
 
 func NewUpdateCheckerFromEnv() *UpdateChecker {
@@ -60,11 +59,11 @@ func NewUpdateCheckerFromEnv() *UpdateChecker {
 	}
 }
 
-func (c *UpdateChecker) Check(ctx context.Context) (UpdateInfo, error) {
+func (c *UpdateChecker) Check(ctx context.Context) UpdateInfo {
 	info := UpdateInfo{CurrentVersion: Version(), LatestReleaseURL: fmt.Sprintf("https://github.com/%s/%s/releases/latest", urlPathEscape(c.owner), urlPathEscape(c.repo))}
 	if c.disabled {
 		info.CheckedAt = c.now().UTC().Format(time.RFC3339)
-		return info, nil
+		return info
 	}
 
 	c.mu.Lock()
@@ -74,10 +73,10 @@ func (c *UpdateChecker) Check(ctx context.Context) (UpdateInfo, error) {
 	info.CheckedAt = now.UTC().Format(time.RFC3339)
 	if err := ctx.Err(); err != nil {
 		info.Error = err.Error()
-		return info, err
+		return info
 	}
 	if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < c.ttl {
-		return c.cached, c.cachedErr
+		return c.cached
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -86,7 +85,7 @@ func (c *UpdateChecker) Check(ctx context.Context) (UpdateInfo, error) {
 	latest, err := c.fetchLatestRelease(checkCtx)
 	if requestErr := ctx.Err(); requestErr != nil {
 		info.Error = requestErr.Error()
-		return info, requestErr
+		return info
 	}
 	if err != nil {
 		info.Error = err.Error()
@@ -97,9 +96,8 @@ func (c *UpdateChecker) Check(ctx context.Context) (UpdateInfo, error) {
 		info.Available = CompareVersions(info.LatestVersion, info.CurrentVersion) > 0
 	}
 	c.cached = info
-	c.cachedErr = err
 	c.cachedAt = c.now()
-	return info, err
+	return info
 }
 
 type githubRelease struct {

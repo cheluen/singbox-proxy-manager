@@ -297,7 +297,7 @@ func (s *SingBoxService) BuildGlobalConfigContext(
 	if len(settings) > 0 {
 		runtimeSettings = settings[0]
 	}
-	w, err := newWiring(nodes, runtimeSettings)
+	w, err := newValidationWiring(nodes, runtimeSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func (s *SingBoxService) buildWiredConfig(ctx context.Context, nodes []models.Pr
 }
 
 func (s *SingBoxService) ValidateGroupUpstreamContext(ctx context.Context, nodes []models.ProxyNode, settings models.Settings, groupID int) error {
-	wiring, err := newWiring(nodes, settings)
+	wiring, err := newValidationWiring(nodes, settings)
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (s *SingBoxService) ValidateGroupUpstreamContext(ctx context.Context, nodes
 }
 
 func (s *SingBoxService) buildConfigWithGroup(ctx context.Context, nodes []models.ProxyNode, runtimeSettings models.Settings, w *runtimeWiring, validationGroupID int) ([]byte, error) {
-	parsedNodes, needsLocalDNS, err := prepareEnabledNodes(nodes)
+	parsedNodes, needsLocalDNS, err := prepareEnabledNodes(nodes, w)
 	if err != nil {
 		return nil, err
 	}
@@ -629,11 +629,7 @@ func (s *SingBoxService) ValidateConfigContext(ctx context.Context, configJSON [
 }
 
 func (s *SingBoxService) saveLastGoodBytes(configJSON []byte) error {
-	writer := s.writeLastGoodFile
-	if writer == nil {
-		writer = writeSensitiveFileAtomically
-	}
-	if err := writer(s.lastGoodConfigPath(), configJSON); err != nil {
+	if err := s.writeLastGoodFile(s.lastGoodConfigPath(), configJSON); err != nil {
 		return fmt.Errorf("failed to save last-good config: %w", err)
 	}
 	return nil
@@ -715,7 +711,11 @@ func (rule RouteRule) configFields() map[string]any {
 	return fields
 }
 
-func prepareEnabledNodes(nodes []models.ProxyNode) ([]parsedEnabledNode, bool, error) {
+func prepareEnabledNodes(nodes []models.ProxyNode, wiring ...*runtimeWiring) ([]parsedEnabledNode, bool, error) {
+	var w *runtimeWiring
+	if len(wiring) > 0 {
+		w = wiring[0]
+	}
 	parsedNodes := make([]parsedEnabledNode, 0, len(nodes))
 	nameToIndices := make(map[string][]int, len(nodes))
 	tagToIndex := make(map[string]int, len(nodes))
@@ -754,9 +754,18 @@ func prepareEnabledNodes(nodes []models.ProxyNode) ([]parsedEnabledNode, bool, e
 			return nil, false, fmt.Errorf("duplicate enabled node id %d (nodes %q and %q)", node.ID, parsedNodes[previous].Node.Name, node.Name)
 		}
 
-		parsedConfig, err := node.ParseConfig()
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to parse config for node %d: %w", node.ID, err)
+		var parsedConfig interface{}
+		if w != nil && models.IsPolicy(node.Type) {
+			if policyConfig := w.policies[node.ID]; policyConfig != nil {
+				parsedConfig = policyConfig
+			}
+		}
+		if parsedConfig == nil {
+			var err error
+			parsedConfig, err = node.ParseConfig()
+			if err != nil {
+				return nil, false, fmt.Errorf("failed to parse config for node %d: %w", node.ID, err)
+			}
 		}
 		upstreamMode, err := models.NormalizeUpstreamMode(node.UpstreamMode)
 		if err != nil {
@@ -1410,76 +1419,38 @@ func validateDetourGraph(nodes []parsedEnabledNode, edges map[int]int) error {
 }
 
 func (s *SingBoxService) generateOutboundFromConfig(proxyType string, parsedConfig interface{}, tag string) (OutboundConfig, error) {
-	switch proxyType {
-	case "direct":
-		config, ok := parsedConfig.(*models.DirectConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected direct config type %T", parsedConfig)
-		}
-		return s.generateDirectOutbound(config, tag)
-	case "ss":
-		config, ok := parsedConfig.(*models.SSConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected shadowsocks config type %T", parsedConfig)
-		}
-		return s.generateSSOutbound(config, tag)
-	case "vless":
-		config, ok := parsedConfig.(*models.VLESSConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected vless config type %T", parsedConfig)
-		}
-		return s.generateVLESSOutbound(config, tag)
-	case "vmess":
-		config, ok := parsedConfig.(*models.VMESSConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected vmess config type %T", parsedConfig)
-		}
-		return s.generateVMESSOutbound(config, tag)
-	case "hy2":
-		config, ok := parsedConfig.(*models.Hysteria2Config)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected hysteria2 config type %T", parsedConfig)
-		}
-		return s.generateHysteria2Outbound(config, tag)
-	case "tuic":
-		config, ok := parsedConfig.(*models.TUICConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected tuic config type %T", parsedConfig)
-		}
-		return s.generateTUICOutbound(config, tag)
-	case "trojan":
-		config, ok := parsedConfig.(*models.TrojanConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected trojan config type %T", parsedConfig)
-		}
-		return s.generateTrojanOutbound(config, tag)
-	case "anytls":
-		config, ok := parsedConfig.(*models.AnyTLSConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected anytls config type %T", parsedConfig)
-		}
-		return s.generateAnyTLSOutbound(config, tag)
-	case "socks5", "socks5h":
-		config, ok := parsedConfig.(*models.SOCKS5Config)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected socks config type %T", parsedConfig)
-		}
-		return s.generateSOCKS5Outbound(config, tag)
-	case "http":
-		config, ok := parsedConfig.(*models.HTTPProxyConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected http config type %T", parsedConfig)
-		}
-		return s.generateHTTPProxyOutbound(config, tag)
-	case "ssh":
-		config, ok := parsedConfig.(*models.SSHConfig)
-		if !ok {
-			return OutboundConfig{}, fmt.Errorf("unexpected ssh config type %T", parsedConfig)
-		}
-		return generateSSHOutbound(config, tag)
+	var expectedType string
+	var generate func() (OutboundConfig, error)
+	switch config := parsedConfig.(type) {
+	case *models.DirectConfig:
+		expectedType, generate = "direct", func() (OutboundConfig, error) { return s.generateDirectOutbound(config, tag) }
+	case *models.SSConfig:
+		expectedType, generate = "ss", func() (OutboundConfig, error) { return s.generateSSOutbound(config, tag) }
+	case *models.VLESSConfig:
+		expectedType, generate = "vless", func() (OutboundConfig, error) { return s.generateVLESSOutbound(config, tag) }
+	case *models.VMESSConfig:
+		expectedType, generate = "vmess", func() (OutboundConfig, error) { return s.generateVMESSOutbound(config, tag) }
+	case *models.Hysteria2Config:
+		expectedType, generate = "hy2", func() (OutboundConfig, error) { return s.generateHysteria2Outbound(config, tag) }
+	case *models.TUICConfig:
+		expectedType, generate = "tuic", func() (OutboundConfig, error) { return s.generateTUICOutbound(config, tag) }
+	case *models.TrojanConfig:
+		expectedType, generate = "trojan", func() (OutboundConfig, error) { return s.generateTrojanOutbound(config, tag) }
+	case *models.AnyTLSConfig:
+		expectedType, generate = "anytls", func() (OutboundConfig, error) { return s.generateAnyTLSOutbound(config, tag) }
+	case *models.SOCKS5Config:
+		expectedType, generate = "socks5", func() (OutboundConfig, error) { return s.generateSOCKS5Outbound(config, tag) }
+	case *models.HTTPProxyConfig:
+		expectedType, generate = "http", func() (OutboundConfig, error) { return s.generateHTTPProxyOutbound(config, tag) }
+	case *models.SSHConfig:
+		expectedType, generate = "ssh", func() (OutboundConfig, error) { return generateSSHOutbound(config, tag) }
 	default:
 		return OutboundConfig{}, fmt.Errorf("unsupported proxy type: %s", proxyType)
 	}
+	if canonicalProxyType(proxyType) != expectedType {
+		return OutboundConfig{}, fmt.Errorf("unexpected %s config type %T", proxyType, parsedConfig)
+	}
+	return generate()
 }
 
 func applyGeneratorDialerOptions(extra map[string]interface{}, options models.DialerOptions) error {

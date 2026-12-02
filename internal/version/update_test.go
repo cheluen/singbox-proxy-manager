@@ -2,7 +2,6 @@ package version
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -90,9 +89,9 @@ func TestUpdateCheckerCheckUsesLatestRelease(t *testing.T) {
 	})
 	checker.now = func() time.Time { return time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC) }
 
-	info, err := checker.Check(context.Background())
-	if err != nil {
-		t.Fatalf("Check failed: %v", err)
+	info := checker.Check(context.Background())
+	if info.Error != "" {
+		t.Fatalf("Check failed: %s", info.Error)
 	}
 	if !info.Available || info.CurrentVersion != Version() || info.LatestVersion != "99.0.0" || info.ReleaseURL != "https://github.com/owner/repo/releases/v99.0.0" || info.LatestReleaseURL != "https://github.com/owner/repo/releases/latest" || info.CheckedAt == "" {
 		t.Fatalf("unexpected update info: %+v", info)
@@ -108,31 +107,31 @@ func TestUpdateCheckerFailureSharesTimestampAndErrorWithCache(t *testing.T) {
 	})
 	checker.now = func() time.Time { return now }
 	ctx := context.Background()
-	first, err := checker.Check(ctx)
+	first := checker.Check(ctx)
 	if first.LatestReleaseURL != "https://github.com/owner/repo/releases/latest" {
 		t.Fatalf("missing repository link: %+v", first)
 	}
-	if err == nil || first.Error != err.Error() || first.CheckedAt != now.Format(time.RFC3339) || first.Available || first.CurrentVersion != Version() {
-		t.Fatalf("unexpected first failure: %+v, %v", first, err)
+	if first.Error == "" || first.CheckedAt != now.Format(time.RFC3339) || first.Available || first.CurrentVersion != Version() {
+		t.Fatalf("unexpected first failure: %+v", first)
 	}
 	now = now.Add(time.Minute)
-	cached, cacheErr := checker.Check(ctx)
-	if cached != first || cacheErr != err || requests != 1 {
-		t.Fatalf("cached failure changed: %+v, %v, requests=%d", cached, cacheErr, requests)
+	cached := checker.Check(ctx)
+	if cached != first || requests != 1 {
+		t.Fatalf("cached failure changed: %+v, requests=%d", cached, requests)
 	}
 	now = now.Add(time.Hour)
-	expired, err := checker.Check(ctx)
-	if err == nil || expired.CheckedAt != now.Format(time.RFC3339) || requests != 2 {
-		t.Fatalf("expired failure was not refreshed: %+v, %v, requests=%d", expired, err, requests)
+	expired := checker.Check(ctx)
+	if expired.Error == "" || expired.CheckedAt != now.Format(time.RFC3339) || requests != 2 {
+		t.Fatalf("expired failure was not refreshed: %+v, requests=%d", expired, requests)
 	}
 }
 
 func TestLatestReleaseURLWhenDisabled(t *testing.T) {
 	t.Setenv("SBPM_UPDATE_CHECK_DISABLED", "true")
 	t.Setenv("SBPM_UPDATE_CHECK_REPO", "org/fork")
-	info, err := NewUpdateCheckerFromEnv().Check(context.Background())
-	if err != nil || info.LatestReleaseURL != "https://github.com/org/fork/releases/latest" || info.ReleaseURL != "" {
-		t.Fatalf("disabled check: %+v, %v", info, err)
+	info := NewUpdateCheckerFromEnv().Check(context.Background())
+	if info.Error != "" || info.LatestReleaseURL != "https://github.com/org/fork/releases/latest" || info.ReleaseURL != "" {
+		t.Fatalf("disabled check: %+v", info)
 	}
 }
 
@@ -148,15 +147,15 @@ func TestUpdateCheckerCancellationDoesNotCacheFailure(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v99.0.0"}`))}, nil
 	})
-	failed, err := checker.Check(ctx)
-	if !errors.Is(err, context.Canceled) || failed.CheckedAt == "" || failed.Error != context.Canceled.Error() {
-		t.Fatalf("unexpected cancellation: %+v, %v", failed, err)
+	failed := checker.Check(ctx)
+	if failed.CheckedAt == "" || failed.Error != context.Canceled.Error() {
+		t.Fatalf("unexpected cancellation: %+v", failed)
 	}
-	if _, err := checker.Check(ctx); !errors.Is(err, context.Canceled) || requests != 1 {
-		t.Fatalf("already canceled request reached HTTP: %v, requests=%d", err, requests)
+	if second := checker.Check(ctx); second.Error != context.Canceled.Error() || requests != 1 {
+		t.Fatalf("already canceled request reached HTTP: %+v, requests=%d", second, requests)
 	}
-	info, err := checker.Check(context.Background())
-	if err != nil || !info.Available || info.Error != "" || requests != 2 {
-		t.Fatalf("cancellation polluted update cache: %+v, %v, requests=%d", info, err, requests)
+	info := checker.Check(context.Background())
+	if !info.Available || info.Error != "" || requests != 2 {
+		t.Fatalf("cancellation polluted update cache: %+v, requests=%d", info, requests)
 	}
 }

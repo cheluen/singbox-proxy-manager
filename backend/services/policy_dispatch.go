@@ -44,19 +44,18 @@ type scheduledPolicy struct {
 	paused         bool
 }
 type policyDispatcher struct {
-	wiring         *runtimeWiring
-	logEvent       func(LogEvent)
-	listener       net.Listener
-	ctx            context.Context
-	cancel         context.CancelFunc
-	mu             sync.Mutex
-	policies       map[int]*scheduledPolicy
-	sockets        map[net.Conn]bool
-	sessions       map[string]policySession
-	wg             sync.WaitGroup
-	probeSlots     chan struct{}
-	idlePauseAfter time.Duration
-	lookupNetIP    func(context.Context, string, string) ([]netip.Addr, error)
+	wiring      *runtimeWiring
+	logEvent    func(LogEvent)
+	listener    net.Listener
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	policies    map[int]*scheduledPolicy
+	sockets     map[net.Conn]bool
+	sessions    map[string]policySession
+	wg          sync.WaitGroup
+	probeSlots  chan struct{}
+	lookupNetIP func(context.Context, string, string) ([]netip.Addr, error)
 }
 
 func startPolicyDispatcher(w *runtimeWiring, logEvent func(LogEvent)) (*policyDispatcher, error) {
@@ -494,9 +493,6 @@ func (d *policyDispatcher) probeLoop() {
 }
 
 func (d *policyDispatcher) idleWindow(interval int) time.Duration {
-	if d.idlePauseAfter > 0 {
-		return d.idlePauseAfter
-	}
 	return max(3*time.Duration(interval)*time.Second, 5*time.Minute)
 }
 

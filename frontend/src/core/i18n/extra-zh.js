@@ -280,7 +280,6 @@ export default {
   policy_warn_no_healthy: '没有健康的已启用成员节点',
   policy_warn_disabled_skipped: '已自动跳过禁用的成员节点',
   policy_warn_inactive: '策略当前未激活',
-  policy_warn_no_members: '没有可用的成员节点',
 
   // 策略出站节点
   policy_failover_hint: '故障转移：按成员优先级顺序选择首个健康节点，并在建连失败时即时切换备选。',

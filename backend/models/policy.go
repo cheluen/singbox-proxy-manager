@@ -1,8 +1,10 @@
 package models
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +19,65 @@ const (
 type PolicyMemberSource struct {
 	Type string `json:"type"`
 	ID   int    `json:"id"`
+}
+
+type PolicyMemberCandidate struct {
+	ID        int
+	GroupID   int
+	SortOrder int
+	Type      string
+}
+
+// BuildGroupPhysicalMembers indexes non-policy member IDs by group ID sorted by (SortOrder, ID).
+func BuildGroupPhysicalMembers(candidates []PolicyMemberCandidate) map[int][]int {
+	type orderedMember struct {
+		id        int
+		sortOrder int
+	}
+	grouped := make(map[int][]orderedMember)
+	for _, candidate := range candidates {
+		if IsPolicy(candidate.Type) {
+			continue
+		}
+		grouped[candidate.GroupID] = append(grouped[candidate.GroupID], orderedMember{
+			id:        candidate.ID,
+			sortOrder: candidate.SortOrder,
+		})
+	}
+	members := make(map[int][]int, len(grouped))
+	for groupID, items := range grouped {
+		slices.SortFunc(items, func(left, right orderedMember) int {
+			return cmp.Or(cmp.Compare(left.sortOrder, right.sortOrder), cmp.Compare(left.id, right.id))
+		})
+		ids := make([]int, len(items))
+		for index, item := range items {
+			ids[index] = item.id
+		}
+		members[groupID] = ids
+	}
+	return members
+}
+
+// ExpandPolicyMembers expands node and group sources in order, skipping selfID and duplicates.
+func ExpandPolicyMembers(sources []PolicyMemberSource, groupMembers map[int][]int, selfID int) []int {
+	members := make([]int, 0)
+	seen := make(map[int]bool)
+	appendMember := func(id int) {
+		if id != selfID && !seen[id] {
+			members = append(members, id)
+			seen[id] = true
+		}
+	}
+	for _, source := range sources {
+		if source.Type == PolicyMemberSourceNode {
+			appendMember(source.ID)
+		} else {
+			for _, id := range groupMembers[source.ID] {
+				appendMember(id)
+			}
+		}
+	}
+	return members
 }
 
 type PolicyConfig struct {

@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -64,8 +63,21 @@ func (plan *RestorePlan) prepareNodes(ctx context.Context, tx *sql.Tx, bundle *B
 			plan.nodes = append(plan.nodes, node)
 		}
 	}
+	var groupMembers map[int][]int
+	if len(policies) > 0 {
+		candidates := make([]models.PolicyMemberCandidate, 0, len(projected))
+		for _, member := range projected {
+			candidates = append(candidates, models.PolicyMemberCandidate{
+				ID:        member.ID,
+				GroupID:   member.GroupID,
+				SortOrder: member.SortOrder,
+				Type:      member.Type,
+			})
+		}
+		groupMembers = models.BuildGroupPhysicalMembers(candidates)
+	}
 	for _, node := range policies {
-		pruned, err := resolvePolicy(&node, projected, groups)
+		pruned, err := resolvePolicy(&node, projected, groups, groupMembers)
 		if err != nil {
 			plan.Result.skip(Nodes, node.ID, node.Name, err)
 			continue
@@ -231,7 +243,7 @@ func (plan *RestorePlan) disableDependents(ctx context.Context, tx *sql.Tx, grou
 	return nil
 }
 
-func resolvePolicy(node *NodeRecord, nodes map[int]NodeRecord, groups map[int]GroupRecord) (bool, error) {
+func resolvePolicy(node *NodeRecord, nodes map[int]NodeRecord, groups map[int]GroupRecord, groupMembers map[int][]int) (bool, error) {
 	parsed, err := (models.ProxyDefinition{Type: node.Type, Config: node.Config}).ParseConfig()
 	if err != nil {
 		return false, errors.New("策略配置无效")
@@ -246,14 +258,6 @@ func resolvePolicy(node *NodeRecord, nodes map[int]NodeRecord, groups map[int]Gr
 			sources = append(sources, models.PolicyMemberSource{Type: models.PolicyMemberSourceNode, ID: id})
 		}
 	}
-	policy.MemberIDs, policy.MemberSources = []int{}, nil
-	seen := map[int]bool{}
-	add := func(id int) {
-		if !seen[id] {
-			policy.MemberIDs = append(policy.MemberIDs, id)
-			seen[id] = true
-		}
-	}
 	var kept []models.PolicyMemberSource
 	pruned, hasGroup := false, false
 	for _, source := range sources {
@@ -263,18 +267,6 @@ func resolvePolicy(node *NodeRecord, nodes map[int]NodeRecord, groups map[int]Gr
 				continue
 			}
 			hasGroup = true
-			var members []NodeRecord
-			for _, member := range nodes {
-				if member.GroupID == source.ID && member.ID != node.ID && !models.IsPolicy(member.Type) {
-					members = append(members, member)
-				}
-			}
-			slices.SortFunc(members, func(left, right NodeRecord) int {
-				return cmp.Or(cmp.Compare(left.SortOrder, right.SortOrder), cmp.Compare(left.ID, right.ID))
-			})
-			for _, member := range members {
-				add(member.ID)
-			}
 		} else {
 			member, exists := nodes[source.ID]
 			if !exists {
@@ -284,12 +276,14 @@ func resolvePolicy(node *NodeRecord, nodes map[int]NodeRecord, groups map[int]Gr
 			if member.ID == node.ID || models.IsPolicy(member.Type) {
 				return false, fmt.Errorf("策略不能嵌套引用节点 %d", member.ID)
 			}
-			add(member.ID)
 		}
 		kept = append(kept, source)
 	}
+	policy.MemberIDs = models.ExpandPolicyMembers(kept, groupMembers, node.ID)
 	if hasGroup {
 		policy.MemberSources = kept
+	} else {
+		policy.MemberSources = nil
 	}
 	encoded, err := json.Marshal(policy)
 	node.Config = string(encoded)

@@ -56,8 +56,7 @@ export function getVisibleColumnKeys(viewportWidth) {
   return NODE_LIST_COLUMN_KEYS
 }
 
-export function calculateTableMinWidth(widths, viewportWidth = 1440) {
-  const normalized = normalizeColumnWidths(widths)
+function computeTableMinWidth(normalized, viewportWidth = 1440) {
   if (Object.keys(normalized).length === 0) return 0
   const tier = viewportWidth <= 1060 ? 'compact' : viewportWidth <= 1280 ? 'medium' : 'wide'
   const visible = getVisibleColumnKeys(viewportWidth)
@@ -73,6 +72,10 @@ export function calculateTableMinWidth(widths, viewportWidth = 1440) {
   return total
 }
 
+export function calculateTableMinWidth(widths, viewportWidth = 1440) {
+  return computeTableMinWidth(normalizeColumnWidths(widths), viewportWidth)
+}
+
 export function buildColumnWidthStyle(widths, desktop, viewportWidth = 1440) {
   if (!desktop) return undefined
   const normalized = normalizeColumnWidths(widths)
@@ -82,7 +85,7 @@ export function buildColumnWidthStyle(widths, desktop, viewportWidth = 1440) {
   for (const [key, px] of entries) {
     style[`--dusk-col-${key}`] = `${px}px`
   }
-  const minWidth = calculateTableMinWidth(normalized, viewportWidth)
-  if (minWidth > 0) style['--dusk-table-min-width'] = `${minWidth}px`
+  const resolvedMinWidth = computeTableMinWidth(normalized, viewportWidth)
+  if (resolvedMinWidth > 0) style['--dusk-table-min-width'] = `${resolvedMinWidth}px`
   return style
 }

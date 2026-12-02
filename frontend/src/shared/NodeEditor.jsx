@@ -69,6 +69,15 @@ function PolicyMemberSelector({ value = [], onChange, allNodes = [], groups = []
     () => allNodes.filter((item) => !isPolicyNode(item) && item.id !== excludeNodeId),
     [allNodes, excludeNodeId]
   )
+  const entityNodesByGroup = useMemo(() => {
+    const byGroup = new Map()
+    for (const item of entityNodes) {
+      const gid = item.group_id ?? 0
+      if (!byGroup.has(gid)) byGroup.set(gid, [])
+      byGroup.get(gid).push(item)
+    }
+    return byGroup
+  }, [entityNodes])
   const nodeById = useMemo(() => new Map(entityNodes.map((item) => [item.id, item])), [entityNodes])
   const groupById = useMemo(() => new Map(groups.map((item) => [item.id, item])), [groups])
 
@@ -83,46 +92,40 @@ function PolicyMemberSelector({ value = [], onChange, allNodes = [], groups = []
   )
 
   const groupOptions = useMemo(() => groups.map((group) => {
-    const members = groupPhysicalNodesInOrder(entityNodes, group.id, excludeNodeId)
+    const count = entityNodesByGroup.get(group.id)?.length ?? 0
     const noPort = group.allocate_port === false ? ` · ${t('group_no_port_badge')}` : ''
     return {
       value: group.id,
       disabled: linkedGroupIds.has(group.id),
-      label: `${group.name} (${t('policy_group_node_count', { count: members.length })}${noPort})`,
+      label: `${group.name} (${t('policy_group_node_count', { count })}${noPort})`,
     }
-  }), [entityNodes, excludeNodeId, groups, linkedGroupIds, t])
+  }), [entityNodesByGroup, groups, linkedGroupIds, t])
 
   const groupedOptions = useMemo(() => {
-    const byGroup = new Map()
-    for (const item of entityNodes) {
-      const gid = item.group_id ?? 0
-      if (!byGroup.has(gid)) byGroup.set(gid, [])
-      byGroup.get(gid).push(item)
-    }
+    const toOption = (item) => ({
+      value: item.id,
+      label: `${item.name} · ${protocolLabel(item.type, t)}${item.enabled === false ? ` [${t('disabled')}]` : ''}`,
+    })
+    const seenGroupIds = new Set()
     const result = []
     for (const group of groups) {
-      const list = byGroup.get(group.id)
+      const list = entityNodesByGroup.get(group.id)
       if (!list || list.length === 0) continue
+      seenGroupIds.add(group.id)
       result.push({
         label: group.allocate_port === false ? `${group.name} (${t('group_no_port_badge')})` : group.name,
-        options: list.map((item) => ({
-          value: item.id,
-          label: `${item.name} · ${protocolLabel(item.type, t)}${item.enabled === false ? ` [${t('disabled')}]` : ''}`,
-        })),
+        options: list.map(toOption),
       })
-      byGroup.delete(group.id)
     }
-    for (const [, list] of byGroup) {
+    for (const [gid, list] of entityNodesByGroup) {
+      if (seenGroupIds.has(gid)) continue
       result.push({
         label: t('nodes'),
-        options: list.map((item) => ({
-          value: item.id,
-          label: `${item.name} · ${protocolLabel(item.type, t)}${item.enabled === false ? ` [${t('disabled')}]` : ''}`,
-        })),
+        options: list.map(toOption),
       })
     }
     return result
-  }, [entityNodes, groups, t])
+  }, [entityNodesByGroup, groups, t])
 
   const addGroup = (groupId) => {
     const id = Number(groupId)

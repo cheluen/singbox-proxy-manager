@@ -63,7 +63,7 @@ func (a *RuntimeApplier) PrepareContext(
 	if len(settings) > 0 {
 		cfg = settings[0]
 	}
-	w, err := newWiring(nodes, cfg)
+	w, err := newRuntimeWiring(nodes, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -74,11 +74,12 @@ func (a *RuntimeApplier) PrepareContext(
 	if err := a.service.ValidateConfigContext(ctx, configJSON); err != nil {
 		return nil, fmt.Errorf("runtime validation stage failed: %w", err)
 	}
+	w.initRuntimeMetadata(nodes)
 	w.hash = runtimeConfigHash(configJSON)
 	return &RuntimePlan{
 		wiring:     w,
 		configJSON: configJSON,
-		hash:       runtimeConfigHash(configJSON),
+		hash:       w.hash,
 	}, nil
 }
 

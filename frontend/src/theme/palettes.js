@@ -47,7 +47,6 @@ export const themeToCssVars = (theme) => {
   }
   vars['--radius'] = `${theme.radius}px`
   vars['--radius-sm'] = `${Math.max(4, theme.radius - 4)}px`
-  vars['--radius-lg'] = `${theme.radius + 6}px`
   vars['--shadow-1'] = theme.shadow1
   vars['--shadow-2'] = theme.shadow2
   vars['--font-ui'] = theme.fontUI

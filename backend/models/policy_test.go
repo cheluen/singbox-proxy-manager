@@ -129,3 +129,38 @@ func TestPolicyNodeOnlySourcesKeepLegacyJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGroupPhysicalMembersAndExpandPolicyMembers(t *testing.T) {
+	candidates := []PolicyMemberCandidate{
+		{ID: 40, GroupID: 1, SortOrder: 1, Type: "direct"},
+		{ID: 99, GroupID: 1, SortOrder: 0, Type: "failover"},
+		{ID: 10, GroupID: 1, SortOrder: 2, Type: "ss"},
+		{ID: 30, GroupID: 1, SortOrder: 1, Type: "trojan"},
+		{ID: 20, GroupID: 1, SortOrder: 0, Type: "vmess"},
+		{ID: 50, GroupID: 2, SortOrder: 0, Type: "urltest"},
+		{ID: 51, GroupID: 2, SortOrder: 0, Type: "http"},
+	}
+	groupMembers := BuildGroupPhysicalMembers(candidates)
+	if !slices.Equal(groupMembers[1], []int{20, 30, 40, 10}) {
+		t.Fatalf("分组 1 物理成员排序或过滤错误：%v", groupMembers[1])
+	}
+	if !slices.Equal(groupMembers[2], []int{51}) {
+		t.Fatalf("分组 2 物理成员排序或过滤错误：%v", groupMembers[2])
+	}
+
+	sources := []PolicyMemberSource{
+		{Type: PolicyMemberSourceNode, ID: 40},
+		{Type: PolicyMemberSourceGroup, ID: 1},
+		{Type: PolicyMemberSourceGroup, ID: 999},
+		{Type: PolicyMemberSourceNode, ID: 99},
+		{Type: PolicyMemberSourceGroup, ID: 2},
+		{Type: PolicyMemberSourceNode, ID: 51},
+	}
+	expanded := ExpandPolicyMembers(sources, groupMembers, 99)
+	if !slices.Equal(expanded, []int{40, 20, 30, 10, 51}) {
+		t.Fatalf("策略成员展开去重错误：%v", expanded)
+	}
+	if empty := ExpandPolicyMembers(nil, groupMembers, 99); empty == nil || len(empty) != 0 {
+		t.Fatalf("空来源应返回非 nil 空切片：%#v", empty)
+	}
+}

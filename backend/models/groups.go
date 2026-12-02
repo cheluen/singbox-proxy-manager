@@ -3,7 +3,11 @@ package models
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type NodeGroup struct {
@@ -73,3 +77,26 @@ func LoadGroups(ctx context.Context, db queryer) ([]NodeGroup, error) {
 }
 
 func NullablePort(port int) sql.NullInt64 { return sql.NullInt64{Int64: int64(port), Valid: port != 0} }
+
+// ErrInvalidGroupSubscriptionURL indicates a malformed or unsupported group subscription URL.
+var ErrInvalidGroupSubscriptionURL = errors.New("invalid subscription URL")
+
+// ValidateGroupFields validates common group fields shared by API requests and backup restores.
+func ValidateGroupFields(name string, startPort, intervalMinutes int, subscriptionURL string) error {
+	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 255 {
+		return errors.New("invalid group name")
+	}
+	if startPort < 1024 || startPort > 65535 {
+		return errors.New("start port out of range")
+	}
+	if intervalMinutes < 1 || intervalMinutes > 525600 {
+		return errors.New("subscription interval must be between 1 and 525600 minutes")
+	}
+	if subscriptionURL != "" {
+		target, err := url.Parse(subscriptionURL)
+		if err != nil || len(subscriptionURL) > 4096 || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") {
+			return ErrInvalidGroupSubscriptionURL
+		}
+	}
+	return nil
+}

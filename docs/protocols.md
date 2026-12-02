@@ -1,6 +1,6 @@
 # 协议支持、导入导出与链接规范
 
-本文档记录 SingBox Proxy Manager（`1.7.39`）支持的全部代理协议与策略节点类型、面板表单字段、`sing-box 1.12.12` 配置映射规则、分享链接与结构化批量导入规范，以及导出与手动去重边界。
+本文档记录 SingBox Proxy Manager（`1.7.40`）支持的全部代理协议与策略节点类型、面板表单字段、`sing-box 1.12.12` 配置映射规则、分享链接与结构化批量导入规范，以及导出与手动去重边界。
 
 ---
 
@@ -76,7 +76,7 @@ ssh://  socks://  socks5://  socks5h://  wireguard://  wg://  http://  https://
 ### 支持的批量内容形态
 
 1. **多行分享链接**：每行一条受支持的 URI Scheme 链接。
-2. **Base64 编码订阅文本**：支持标准 Base64 与 URL-Safe Base64（有无 `=` padding 均可），但解码后正文必须包含 `://`、`proxies:`、`proxy-groups:` 或 `proxy-providers:` 之一才会被识别为有效订阅（最大展开深度为 `3`；因此裸 `payload:` YAML 或不含上述关键字的纯 Clash JSON 仅支持直接结构化文本导入，不保证其 Base64 形式可识别）。
+2. **Base64 编码订阅文本**：支持标准 Base64 与 URL-Safe Base64（有无 `=` padding 均可），解码后正文包含 `://`、`proxies:`、`payload:`、`proxy-groups:` 或 `proxy-providers:` 之一即可被识别为有效订阅（最大展开深度为 `3`；不含上述关键字的纯 Clash JSON 仅支持直接结构化文本导入）。
 3. **Clash 形状的 YAML / JSON**：仅提取以下三个位置的节点列表：
    - 顶层 `proxies` 数组
    - 顶层 `payload` 数组

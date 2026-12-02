@@ -60,14 +60,11 @@ func nodeIDCondition(ids []int) (string, []any) {
 }
 
 func loadNodeIDs(ctx context.Context, tx *sql.Tx, ids []int) (map[int]struct{}, error) {
-	query := "SELECT id FROM proxy_nodes"
-	var args []any
-	if len(ids) != 0 {
-		condition, values := nodeIDCondition(ids)
-		query += condition
-		args = values
+	if len(ids) == 0 {
+		return map[int]struct{}{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, query, args...)
+	condition, args := nodeIDCondition(ids)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM proxy_nodes"+condition, args...)
 	if err != nil {
 		return nil, err
 	}
