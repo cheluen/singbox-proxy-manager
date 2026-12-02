@@ -777,7 +777,7 @@ func (c countingSizeConn) PrepareContext(ctx context.Context, query string) (dri
 	if preparer, ok := c.Conn.(driver.ConnPrepareContext); ok {
 		return preparer.PrepareContext(ctx, query)
 	}
-	return c.Conn.Prepare(query)
+	return c.Prepare(query)
 }
 
 func (c countingSizeConn) Ping(ctx context.Context) error {
