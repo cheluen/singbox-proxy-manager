@@ -1600,31 +1600,15 @@ func (h *Handler) ReorderNodes(c *gin.Context) {
 					return err
 				}
 			}
-			query := "SELECT id, group_id FROM proxy_nodes"
-			var args []any
-			if req.GroupID != nil {
-				query += " WHERE group_id = ?"
-				args = append(args, *req.GroupID)
-			}
-			rows, err := tx.QueryContext(ctx, query, args...)
+			currentNodes, err := models.LoadProxyNodes(ctx, tx)
 			if err != nil {
 				return err
 			}
 			currentIDs := map[int]int{}
-			for rows.Next() {
-				var id, groupID int
-				if err := rows.Scan(&id, &groupID); err != nil {
-					rows.Close()
-					return err
+			for _, node := range currentNodes {
+				if req.GroupID == nil || node.GroupID == *req.GroupID {
+					currentIDs[node.ID] = node.GroupID
 				}
-				currentIDs[id] = groupID
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			if err := rows.Close(); err != nil {
-				return err
 			}
 			if len(req.Nodes) != len(currentIDs) {
 				return invalidNodeRequest(errors.New("reorder request must contain every node exactly once"))

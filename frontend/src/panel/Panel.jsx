@@ -5,7 +5,7 @@ import {
   Activity, ArrowLeft, ArrowRight, Command, Download, FileKey2, Link2Off, LogOut, Plus, RefreshCw,
   RotateCcw, Route, Rss, ScrollText, Server, Settings, SlidersHorizontal, SquareTerminal, Trash2, Upload, Zap,
 } from 'lucide-react'
-import { buildColumnWidthStyle, clampColumnWidth, NODE_LIST_COLUMN_LIMITS } from '../core/columnWidths'
+import { buildColumnWidthStyle, calculateTableMinWidth, clampColumnWidth, NODE_LIST_COLUMN_LIMITS } from '../core/columnWidths'
 import { EMPTY_CRITERIA } from '../core/nodeFilters'
 import { protocolLabel } from '../core/nodeView'
 import { ActiveFilters, FilterButton, SearchBox, StatusFilter } from '../shared/filters'
@@ -256,12 +256,12 @@ export default function DuskPanel({ session }) {
   const ids = useMemo(() => shown.map((node) => node.id), [shown])
   const effectiveWidths = draftWidths ?? ctl.columnWidths
   const hasCustomWidths = Object.keys(effectiveWidths).length > 0
+  const tableMinWidth = desktop ? calculateTableMinWidth(effectiveWidths, viewportWidth) : 0
+  const tableScrollable = desktop && hasCustomWidths && tableMinWidth > 0 && (tableClientWidth === 0 || tableMinWidth > tableClientWidth + 1)
   const tableStyle = useMemo(
     () => buildColumnWidthStyle(effectiveWidths, desktop, viewportWidth),
     [desktop, effectiveWidths, viewportWidth]
   )
-  const tableMinWidth = Number.parseInt(tableStyle?.['--dusk-table-min-width'] || '0', 10)
-  const tableScrollable = desktop && hasCustomWidths && tableMinWidth > 0 && (tableClientWidth === 0 || tableMinWidth > tableClientWidth + 1)
   // 键盘监听只注册一次，通过 ref 读取最新状态。
   const stateRef = useRef({ ctl, shown, focusedId, activeTab })
   useEffect(() => {
