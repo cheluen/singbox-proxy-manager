@@ -739,33 +739,25 @@ func (c countingSizeConnector) Connect(context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return countingSizeConn{inner: inner, sizeQueries: c.sizeQueries}, nil
+	return countingSizeConn{Conn: inner, sizeQueries: c.sizeQueries}, nil
 }
 
 func (c countingSizeConnector) Driver() driver.Driver { return c.drv }
 
 type countingSizeConn struct {
-	inner       driver.Conn
+	driver.Conn
 	sizeQueries *atomic.Int32
 }
 
-func (c countingSizeConn) Prepare(query string) (driver.Stmt, error) {
-	return c.inner.Prepare(query)
-}
-
-func (c countingSizeConn) Close() error { return c.inner.Close() }
-
-func (c countingSizeConn) Begin() (driver.Tx, error) { return c.inner.Begin() }
-
 func (c countingSizeConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if tx, ok := c.inner.(driver.ConnBeginTx); ok {
+	if tx, ok := c.Conn.(driver.ConnBeginTx); ok {
 		return tx.BeginTx(ctx, opts)
 	}
-	return c.inner.Begin()
+	return nil, errors.New("driver does not implement ConnBeginTx")
 }
 
 func (c countingSizeConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if execer, ok := c.inner.(driver.ExecerContext); ok {
+	if execer, ok := c.Conn.(driver.ExecerContext); ok {
 		return execer.ExecContext(ctx, query, args)
 	}
 	return nil, driver.ErrSkip
@@ -775,21 +767,21 @@ func (c countingSizeConn) QueryContext(ctx context.Context, query string, args [
 	if strings.Contains(query, "COALESCE(SUM(LENGTH(message)+200),0)") {
 		c.sizeQueries.Add(1)
 	}
-	if queryer, ok := c.inner.(driver.QueryerContext); ok {
+	if queryer, ok := c.Conn.(driver.QueryerContext); ok {
 		return queryer.QueryContext(ctx, query, args)
 	}
 	return nil, driver.ErrSkip
 }
 
 func (c countingSizeConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	if preparer, ok := c.inner.(driver.ConnPrepareContext); ok {
+	if preparer, ok := c.Conn.(driver.ConnPrepareContext); ok {
 		return preparer.PrepareContext(ctx, query)
 	}
-	return c.inner.Prepare(query)
+	return c.Conn.Prepare(query)
 }
 
 func (c countingSizeConn) Ping(ctx context.Context) error {
-	if pinger, ok := c.inner.(driver.Pinger); ok {
+	if pinger, ok := c.Conn.(driver.Pinger); ok {
 		return pinger.Ping(ctx)
 	}
 	return nil
