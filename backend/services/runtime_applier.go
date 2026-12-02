@@ -63,7 +63,7 @@ func (a *RuntimeApplier) PrepareContext(
 	if len(settings) > 0 {
 		cfg = settings[0]
 	}
-	w, err := newRuntimeWiring(nodes, cfg)
+	w, err := newWiring(nodes, cfg, true)
 	if err != nil {
 		return nil, err
 	}

@@ -155,14 +155,11 @@ func TestConnectionRatesIncludeNewConnectionsAfterBaseline(t *testing.T) {
 }
 
 func TestConnectionPolicyMemberKeepsCachedUpstreamAndRates(testContext *testing.T) {
-	wiring, err := newWiring([]models.ProxyNode{
+	wiring := newTestRuntimeWiring(testContext, []models.ProxyNode{
 		{ID: 1, Name: "member", Type: "direct", Enabled: true, Config: `{"detour":"node-2-out"}`, InboundPort: 30001},
 		{ID: 2, Name: "relay", Type: "direct", Enabled: true, Config: `{}`, InboundPort: 30002},
 		{ID: 3, Name: "policy", Type: "loadbalance", Enabled: true, Config: `{"member_ids":[1]}`, InboundPort: 30003},
 	}, models.Settings{})
-	if err != nil {
-		testContext.Fatal(err)
-	}
 	started := time.Unix(60, 0)
 	dispatcher := &policyDispatcher{wiring: wiring, sessions: map[string]policySession{
 		"127.0.0.1:44000": {Policy: 3, Member: 1, Started: started.Add(-time.Second), Target: "target.test:443", DialTarget: "target.test:443"},
@@ -225,13 +222,10 @@ func TestConnectionCaptureResetsBaselineWhenWiringChanges(testContext *testing.T
 	defer self.Release()
 	service := NewSingBoxService(testContext.TempDir())
 	service.process = &exec.Cmd{Process: self}
-	wiring, err := newWiring([]models.ProxyNode{
+	wiring := newTestRuntimeWiring(testContext, []models.ProxyNode{
 		{ID: 1, Type: "direct", Enabled: true, Config: `{"detour":"node-2-out"}`, InboundPort: 30001},
 		{ID: 2, Name: "first relay", Type: "direct", Enabled: true, Config: `{}`},
 	}, models.Settings{})
-	if err != nil {
-		testContext.Fatal(err)
-	}
 	wiring.controller = server.Listener.Addr().(*net.TCPAddr).Port
 	service.features.wiring, service.features.epoch = wiring, 1
 	monitor := NewConnectionMonitor(service)
@@ -249,13 +243,10 @@ func TestConnectionCaptureResetsBaselineWhenWiringChanges(testContext *testing.T
 	if err != nil || rated.Up == nil || rated.Down == nil || *rated.Up != 40/rated.At.Sub(previousAt).Seconds() || *rated.Down != 80/rated.At.Sub(previousAt).Seconds() {
 		testContext.Fatalf("same wiring did not retain counters: %+v err=%v", rated, err)
 	}
-	nextWiring, err := newWiring([]models.ProxyNode{
+	nextWiring := newTestRuntimeWiring(testContext, []models.ProxyNode{
 		{ID: 1, Type: "direct", Enabled: true, Config: `{"detour":"node-3-out"}`, InboundPort: 30001},
 		{ID: 3, Name: "second relay", Type: "direct", Enabled: true, Config: `{}`},
 	}, models.Settings{})
-	if err != nil {
-		testContext.Fatal(err)
-	}
 	nextWiring.controller = wiring.controller
 	service.features.mu.Lock()
 	service.features.wiring, service.features.epoch = nextWiring, 2
@@ -412,10 +403,7 @@ func TestConnectionsRealKernelChainedRoutes(t *testing.T) {
 }
 
 func TestConnectionMemberAmbiguity(t *testing.T) {
-	wiring, err := newWiring([]models.ProxyNode{{ID: 3, Name: "policy", Type: "loadbalance", Enabled: true, Config: `{"member_ids":[1,2]}`, InboundPort: 35003}}, models.Settings{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wiring := newTestRuntimeWiring(t, []models.ProxyNode{{ID: 3, Name: "policy", Type: "loadbalance", Enabled: true, Config: `{"member_ids":[1,2]}`, InboundPort: 35003}}, models.Settings{})
 	dispatcher := &policyDispatcher{wiring: wiring, sessions: map[string]policySession{}}
 	var raw []clashConnection
 	for index, member := range []int{1, 2} {

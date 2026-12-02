@@ -44,56 +44,7 @@ type liveFeatures struct {
 	observer   *Observability
 }
 
-var allocateLoopbackPort = defaultAllocateLoopbackPort
-
-func defaultAllocateLoopbackPort(occupied map[int]bool) (int, error) {
-	for {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			return 0, err
-		}
-		candidate := listener.Addr().(*net.TCPAddr).Port
-		_ = listener.Close()
-		if !occupied[candidate] {
-			occupied[candidate] = true
-			return candidate, nil
-		}
-	}
-}
-
-func allocateValidationPort(occupied map[int]bool, next *int) (int, error) {
-	for range 65535 {
-		candidate := *next
-		*next++
-		if *next > 65535 {
-			*next = 1
-		}
-		if !occupied[candidate] {
-			occupied[candidate] = true
-			return candidate, nil
-		}
-	}
-	return 0, fmt.Errorf("no unused loopback port available")
-}
-
-func newWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
-	w, err := newRuntimeWiring(nodes, settings)
-	if err != nil {
-		return nil, err
-	}
-	w.initRuntimeMetadata(nodes)
-	return w, nil
-}
-
-func newValidationWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
-	return buildWiring(nodes, settings, false)
-}
-
-func newRuntimeWiring(nodes []models.ProxyNode, settings models.Settings) (*runtimeWiring, error) {
-	return buildWiring(nodes, settings, true)
-}
-
-func buildWiring(nodes []models.ProxyNode, settings models.Settings, runtime bool) (*runtimeWiring, error) {
+func newWiring(nodes []models.ProxyNode, settings models.Settings, runtime bool) (*runtimeWiring, error) {
 	w := &runtimeWiring{nodes: make(map[int]models.ProxyNode, len(nodes)), policies: map[int]*models.PolicyConfig{}, settings: settings}
 	managerPort, _ := strconv.Atoi(os.Getenv("PORT"))
 	if managerPort == 0 {
@@ -117,13 +68,24 @@ func buildWiring(nodes []models.ProxyNode, settings models.Settings, runtime boo
 		ports = append(ports, &w.scheduler, &w.dispatch)
 	}
 	if !runtime {
-		nextPort := 20000
+		candidate := 20000
 		for _, port := range ports {
-			candidate, err := allocateValidationPort(occupied, &nextPort)
-			if err != nil {
-				return nil, err
+			found := false
+			for range 65535 {
+				if !occupied[candidate] {
+					occupied[candidate] = true
+					*port = candidate
+					found = true
+					break
+				}
+				candidate++
+				if candidate > 65535 {
+					candidate = 1
+				}
 			}
-			*port = candidate
+			if !found {
+				return nil, fmt.Errorf("no unused loopback port available")
+			}
 		}
 		w.controllerSecret = "validation-controller-secret"
 		w.policySecret = "validation-policy-secret"
@@ -146,11 +108,19 @@ func buildWiring(nodes []models.ProxyNode, settings models.Settings, runtime boo
 		}
 	}
 	for _, port := range ports {
-		candidate, err := allocateLoopbackPort(occupied)
-		if err != nil {
-			return nil, err
+		for {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				return nil, err
+			}
+			candidate := listener.Addr().(*net.TCPAddr).Port
+			_ = listener.Close()
+			if !occupied[candidate] {
+				occupied[candidate] = true
+				*port = candidate
+				break
+			}
 		}
-		*port = candidate
 	}
 	var secrets [96]byte
 	if _, err := rand.Read(secrets[:]); err != nil {

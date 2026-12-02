@@ -39,10 +39,7 @@ func TestGroupUpstreamRouting(t *testing.T) {
 	for index, item := range cases {
 		nodes = append(nodes, models.ProxyNode{ID: index + 1, GroupID: item.group, Type: "direct", Enabled: true, Config: `{}`, UpstreamMode: item.mode, UpstreamType: "http", UpstreamConfig: `{"server":"192.0.2.5","server_port":80}`})
 	}
-	wiring, err := newWiring(nodes, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
+	wiring := newTestRuntimeWiring(t, nodes, settings)
 	data, err := service.buildWiredConfig(t.Context(), nodes, settings, wiring)
 	if err != nil {
 		t.Fatal(err)
@@ -204,10 +201,7 @@ func TestConnectionUpstreamSource(t *testing.T) {
 		{"custom", 2, "custom: http", "custom"}, {"legacy", 2, "global: http", "legacy"}, {"none", 2, "", ""}, {"group", 1, "", ""},
 	} {
 		node := models.ProxyNode{ID: 1, Enabled: true, GroupID: test.group, Type: "http", UpstreamMode: test.mode, UpstreamType: "http", Config: `{"detour":"node-3-out"}`}
-		wiring, err := newWiring([]models.ProxyNode{node, {ID: 3, Name: "global: http"}}, settings)
-		if err != nil {
-			t.Fatal(err)
-		}
+		wiring := newTestRuntimeWiring(t, []models.ProxyNode{node, {ID: 3, Name: "global: http"}}, settings)
 		var conn clashConnection
 		conn.Metadata.Type = "mixed/node-1-in"
 		route, ok := conn.route(wiring)
@@ -222,15 +216,17 @@ func TestConnectionUpstreamSource(t *testing.T) {
 	}
 }
 
-func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
-	origAllocate := allocateLoopbackPort
-	listenCalls := 0
-	allocateLoopbackPort = func(occupied map[int]bool) (int, error) {
-		listenCalls++
-		return origAllocate(occupied)
+func newTestRuntimeWiring(t *testing.T, nodes []models.ProxyNode, settings models.Settings) *runtimeWiring {
+	t.Helper()
+	w, err := newWiring(nodes, settings, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { allocateLoopbackPort = origAllocate })
+	w.initRuntimeMetadata(nodes)
+	return w
+}
 
+func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
 	const secret = "validation-only-upstream-secret"
 	nodes := []models.ProxyNode{
 		{ID: 1, Name: "member", Type: "direct", Enabled: true, InboundPort: 20000, Config: `{}`},
@@ -242,12 +238,9 @@ func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
 		GlobalUpstreamConfig:  fmt.Sprintf(`{"server":"192.0.2.2","server_port":8080,"password":%q}`, secret),
 	}
 
-	w, err := newValidationWiring(nodes, settings)
+	w, err := newWiring(nodes, settings, false)
 	if err != nil {
-		t.Fatalf("newValidationWiring failed: %v", err)
-	}
-	if listenCalls != 0 {
-		t.Fatalf("validation wiring called loopback listener %d times", listenCalls)
+		t.Fatalf("newWiring(runtime=false) failed: %v", err)
 	}
 	if w.upstreams != nil || w.redactSecrets != nil || w.managerHosts != nil {
 		t.Fatalf("validation wiring unexpectedly initialized runtime metadata: upstreams=%v redact=%v hosts=%v", w.upstreams != nil, w.redactSecrets != nil, w.managerHosts != nil)
@@ -258,6 +251,17 @@ func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
 			t.Fatalf("placeholder port %d collided or was invalid", port)
 		}
 		usedPorts[port] = true
+	}
+	if w.controllerSecret != "validation-controller-secret" || w.policySecret != "validation-policy-secret" || w.memberSecret != "validation-member-secret" {
+		t.Fatalf("unexpected validation secrets: %q %q %q", w.controllerSecret, w.policySecret, w.memberSecret)
+	}
+
+	repeat, err := newWiring(nodes, settings, false)
+	if err != nil {
+		t.Fatalf("repeat newWiring(runtime=false) failed: %v", err)
+	}
+	if repeat.controller != w.controller || repeat.scheduler != w.scheduler || repeat.dispatch != w.dispatch {
+		t.Fatalf("validation ports were not deterministic: first=%d/%d/%d repeat=%d/%d/%d", w.controller, w.scheduler, w.dispatch, repeat.controller, repeat.scheduler, repeat.dispatch)
 	}
 
 	parsedNodes, _, err := prepareEnabledNodes(nodes, w)
@@ -272,9 +276,6 @@ func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
 	if _, err := service.BuildGlobalConfigContext(t.Context(), nodes, settings); err != nil {
 		t.Fatalf("BuildGlobalConfigContext failed: %v", err)
 	}
-	if listenCalls != 0 {
-		t.Fatalf("BuildGlobalConfigContext triggered %d real loopback listeners", listenCalls)
-	}
 
 	// Ensure buildConfigWithGroup still redacts upstream credentials without w.redactSecrets.
 	badSettings := models.Settings{
@@ -285,6 +286,47 @@ func TestValidationWiringSkipsListenersAndRuntimeMetadata(t *testing.T) {
 	_, err = service.buildConfigWithGroup(t.Context(), nodes[:1], badSettings, w, 0)
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("buildConfigWithGroup failed to redact upstream secret: %v", err)
+	}
+}
+
+func TestValidationWiringPortWrapAndExhaustion(t *testing.T) {
+	t.Setenv("PORT", "30000")
+
+	nodes := make([]models.ProxyNode, 0, 65536)
+	nodes = append(nodes, models.ProxyNode{
+		ID:      70000,
+		Name:    "policy",
+		Type:    "failover",
+		Enabled: true,
+		Config:  `{"member_ids":[]}`,
+	})
+	for port := 3; port <= 65534; port++ {
+		if port == 30000 {
+			continue
+		}
+		nodes = append(nodes, models.ProxyNode{
+			ID:          port,
+			Type:        "direct",
+			InboundPort: port,
+		})
+	}
+
+	w, err := newWiring(nodes, models.Settings{}, false)
+	if err != nil {
+		t.Fatalf("expected wrap-around port allocation to succeed, got: %v", err)
+	}
+	if w.controller != 65535 || w.scheduler != 1 || w.dispatch != 2 {
+		t.Fatalf("unexpected wrapped ports: controller=%d scheduler=%d dispatch=%d (want 65535, 1, 2)", w.controller, w.scheduler, w.dispatch)
+	}
+
+	// Occupy port 2 as well so only 2 ports (65535, 1) remain free for a policy needing 3.
+	nodes = append(nodes, models.ProxyNode{
+		ID:          70001,
+		Type:        "direct",
+		InboundPort: 2,
+	})
+	if _, err := newWiring(nodes, models.Settings{}, false); err == nil || !strings.Contains(err.Error(), "no unused loopback port available") {
+		t.Fatalf("expected port exhaustion error, got: %v", err)
 	}
 }
 

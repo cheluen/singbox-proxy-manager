@@ -297,7 +297,7 @@ func (s *SingBoxService) BuildGlobalConfigContext(
 	if len(settings) > 0 {
 		runtimeSettings = settings[0]
 	}
-	w, err := newValidationWiring(nodes, runtimeSettings)
+	w, err := newWiring(nodes, runtimeSettings, false)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func (s *SingBoxService) buildWiredConfig(ctx context.Context, nodes []models.Pr
 }
 
 func (s *SingBoxService) ValidateGroupUpstreamContext(ctx context.Context, nodes []models.ProxyNode, settings models.Settings, groupID int) error {
-	wiring, err := newValidationWiring(nodes, settings)
+	wiring, err := newWiring(nodes, settings, false)
 	if err != nil {
 		return err
 	}
